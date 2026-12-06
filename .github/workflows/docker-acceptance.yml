@@ -1,0 +1,56 @@
+name: Docker acceptance
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-acceptance.yml'
+      - 'backend/**'
+      - 'frontend/**'
+      - 'sandbox/**'
+      - 'deploy/**'
+      - 'docker-compose.yml'
+      - 'scripts/setup.sh'
+      - '.env.example'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      E2E_RUNNER_AVAILABLE: 'true'
+      WEB_SUBNET: '10.253.240.0/24'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Start the Linux stack
+        run: |
+          setup_output="$(sh scripts/setup.sh)"
+          admin_password="$(sed -n 's/^Initial password (shown once; store privately): //p' <<< "$setup_output")"
+          test -n "$admin_password"
+          echo "::add-mask::$admin_password"
+          printf 'E2E_ADMIN_PASSWORD=%s\n' "$admin_password" >> "$GITHUB_ENV"
+          docker compose up -d --build
+          curl --retry 20 --retry-delay 2 --retry-connrefused --fail --silent --show-error http://localhost:3000/api/health
+      - name: Run browser acceptance with the Docker runner
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run test:e2e
+      - name: Show container state after failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=80
