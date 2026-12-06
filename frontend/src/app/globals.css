@@ -82,6 +82,9 @@
   --accent-light: #fff1eb;
   --green: #30846a;
   --blue: #5783af;
+  --mode-check: #285b95;
+  --mode-review: #694296;
+  --mode-run: #27654e;
   --shadow: 0 4px 18px #1b254004;
   --radius: 12px;
   color-scheme: light;
@@ -98,6 +101,9 @@
   --accent-light: #362822;
   --green: #69b69d;
   --blue: #8cb2df;
+  --mode-check: #a7cdfa;
+  --mode-review: #d7b6ff;
+  --mode-run: #8fdbb7;
   --shadow: 0 4px 18px #00000012;
   color-scheme: dark;
 }
@@ -1672,6 +1678,21 @@ tbody tr:hover {
   padding: 4px 7px;
   border-radius: 4px;
 }
+.submission-mode {
+  background: color-mix(in srgb, currentColor 13%, var(--surface));
+  border-color: color-mix(in srgb, currentColor 30%, var(--surface));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.submission-mode-check {
+  color: var(--mode-check);
+}
+.submission-mode-review {
+  color: var(--mode-review);
+}
+.submission-mode-run {
+  color: var(--mode-run);
+}
 .table-actions {
   display: flex;
   align-items: center;
@@ -2160,18 +2181,6 @@ tbody tr:hover {
 }
 .editor-activity-summary summary {
   cursor: pointer;
-}
-.code-review-panel {
-  padding-block: 0.75rem;
-  border-block: 1px solid var(--border);
-}
-.code-review-panel ul {
-  list-style: disc;
-  padding-inline-start: 1.25rem;
-  margin-top: 0.5rem;
-}
-.code-review-panel small {
-  color: var(--muted);
 }
 .run-toolbar {
   display: flex;

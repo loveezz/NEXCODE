@@ -63,7 +63,7 @@ func setupWithSimilarity(t *testing.T, executor engine.Executor, python string, 
 		worker := q.StartIdleWorker(codesim.IdleTask(s, python, a.Logger))
 		t.Cleanup(worker.Close)
 	}
-	return testHandler{New(s, a, q, "http://localhost:3000", python != "", python), s}, s
+	return testHandler{New(s, a, q, "http://localhost:3000", python != ""), s}, s
 }
 func request(h http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	return requestIP(h, method, path, body, cookie, "192.0.2.10:1000")

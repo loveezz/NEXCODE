@@ -166,7 +166,12 @@ export type Student = {
     elapsed_ms: number;
     started_at: string;
   }[];
-  progress: { exercise_id: number; title: string; status: string }[];
+  progress: {
+    exercise_id: number;
+    title: string;
+    status: string;
+    elapsed_ms: number;
+  }[];
 };
 
 export type ExerciseReview = {

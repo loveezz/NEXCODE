@@ -159,7 +159,10 @@ export default function TeacherView() {
                   <h4>Упражнения</h4>
                   {s.progress.map((p) => (
                     <div key={p.exercise_id}>
-                      <span>{p.title}</span>
+                      <span>
+                        {p.title}
+                        <small className="mono">{elapsed(p.elapsed_ms)}</small>
+                      </span>
                       <Status status={p.status} />
                     </div>
                   ))}

@@ -30,16 +30,8 @@ test("student code editor blocks paste and shares typed changes only after opt-i
     { submission: Submission; activity?: EditorActivity }
   >();
   const exercisePath = `/api/exercises/${exercise.id}`;
-  let studentAnalysisRequests = 0;
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/code-review")) {
-      studentAnalysisRequests++;
-      return route.fulfill({
-        status: 403,
-        json: { error: "Недостаточно прав" },
-      });
-    }
     if (path === "/api/auth/me")
       return route.fulfill({
         json: { id: 1, name: "Студент", role: "student" },
@@ -164,6 +156,23 @@ test("student code editor blocks paste and shares typed changes only after opt-i
       mode: "check",
       report: { passed: 1, total: 1 },
     };
+    const modes = [
+      { ...automatic, report: undefined, code: undefined },
+      {
+        ...posted.get(shared.id)!.submission,
+        report: undefined,
+        code: undefined,
+        review: "pending",
+      },
+      {
+        ...automatic,
+        id: 501,
+        title: "Отдельный запуск",
+        mode: "run",
+        report: undefined,
+        code: undefined,
+      },
+    ];
     await staff.route("**/api/**", async (route) => {
       const url = new URL(route.request().url());
       const path = url.pathname;
@@ -181,17 +190,7 @@ test("student code editor blocks paste and shares typed changes only after opt-i
       if (path === "/api/submissions") {
         return route.fulfill({
           json: {
-            submissions:
-              url.searchParams.get("all") === "1"
-                ? [
-                    {
-                      ...automatic,
-                      review: undefined,
-                      code: undefined,
-                      report: undefined,
-                    },
-                  ]
-                : [],
+            submissions: url.searchParams.get("all") === "1" ? modes : [],
             next_before: 0,
           },
         });
@@ -218,33 +217,10 @@ test("student code editor blocks paste and shares typed changes only after opt-i
             ],
           },
         });
-      if (
-        path === `/api/teacher/submissions/${shared.id}/code-review` ||
-        path === `/api/teacher/submissions/${automatic.id}/code-review`
-      )
-        return route.fulfill({
-          json: {
-            status: "analyzed",
-            score: 65,
-            review_suggested: true,
-            findings: [
-              {
-                label: "Перехват конкретных исключений",
-                points: 10,
-                lines: [4],
-              },
-            ],
-          },
-        });
       return route.fulfill({ json: [] });
     });
     const history = await staff.newPage();
     await history.goto(`/history?id=${shared.id}`);
-    const analysis = history.getByRole("region", {
-      name: "Статический анализ кода",
-    });
-    await expect(analysis.getByText("Баллы по правилам — 65")).toBeVisible();
-    await expect(analysis.getByText("Строки 4")).toBeVisible();
     await expect(
       history.getByRole("button", { name: "Зачесть" }),
     ).toBeVisible();
@@ -260,10 +236,23 @@ test("student code editor blocks paste and shares typed changes only after opt-i
     await expect(
       history.getByRole("columnheader", { name: "Автор" }),
     ).toBeVisible();
+    const modeTags = history.locator("tbody .submission-mode");
+    await expect(modeTags).toHaveText([
+      "Автотесты",
+      "Ручная проверка",
+      "Запуск",
+    ]);
+    const modeColors = await modeTags.evaluateAll((elements) =>
+      elements.map((element) => getComputedStyle(element).color),
+    );
+    expect(new Set(modeColors).size).toBe(3);
+    const textAfterTable = await history
+      .locator(".table-wrap")
+      .evaluate((table) => table.nextSibling?.textContent?.trim());
+    expect(textAfterTable).not.toBe("0");
     await history
       .getByRole("button", { name: /Упражнение с автотестами/ })
       .click();
-    await expect(analysis.getByText("Баллы по правилам — 65")).toBeVisible();
     await expect(history.getByRole("button", { name: "Зачесть" })).toHaveCount(
       0,
     );
@@ -297,5 +286,4 @@ test("student code editor blocks paste and shares typed changes only after opt-i
   await expect(
     page.getByRole("heading", { name: "Статический анализ кода" }),
   ).toHaveCount(0);
-  expect(studentAnalysisRequests).toBe(0);
 });

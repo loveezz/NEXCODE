@@ -90,13 +90,16 @@ func main() {
 		log.Fatal("Configure an administrator using ADMIN_PASSWORD_HASH or STAFF_ACCOUNTS_FILE")
 	}
 	q := engine.NewQueue(s, engine.Remote{URL: env("RUNNER_URL", "http://127.0.0.1:8090"), Token: token}, number("WORKERS", 2), number("QUEUE_CAPACITY", 64))
-	python := loadStaticPython()
-	similarity := python != "" && env("CODE_SIMILARITY_ENABLED", "false") == "true"
+	var python string
+	if env("CODE_SIMILARITY_ENABLED", "false") == "true" {
+		python = loadStaticPython()
+	}
+	similarity := python != ""
 	var analysisWorker *engine.IdleWorker
 	if similarity {
 		analysisWorker = q.StartIdleWorker(codesim.IdleTask(s, python, slog.Default()))
 	}
-	server := &http.Server{Addr: env("LISTEN_ADDR", "127.0.0.1:8080"), Handler: httpapi.New(s, a, q, appURL, similarity, python), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	server := &http.Server{Addr: env("LISTEN_ADDR", "127.0.0.1:8080"), Handler: httpapi.New(s, a, q, appURL, similarity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	stop := make(chan os.Signal, 1)
 	stopped := make(chan struct{})
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -135,6 +138,6 @@ func loadStaticPython() string {
 			return python
 		}
 	}
-	slog.Warn("Python static analysis unavailable", "requirement", "CPython 3.12")
+	slog.Warn("Python code similarity unavailable", "requirement", "CPython 3.12")
 	return ""
 }

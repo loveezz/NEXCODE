@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -46,13 +47,39 @@ func (s *Store) migrateWorkflow() error {
 			started_at TEXT NOT NULL,
 			PRIMARY KEY(user_id,exercise_id)
 		);
+	`)
+	if err != nil {
+		return err
+	}
+
+	var exerciseClocksMigrated bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM settings WHERE key='exercise_clocks_v1')`).Scan(&exerciseClocksMigrated); err != nil {
+		return err
+	}
+	if !exerciseClocksMigrated {
+		if _, err = tx.Exec(`
+			ALTER TABLE lab_time ADD COLUMN owner_exercise_id INTEGER REFERENCES exercises(id) ON DELETE SET NULL;
+			ALTER TABLE exercise_visits ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0;
+			DROP TRIGGER IF EXISTS release_lab_on_logout;
+			INSERT INTO settings(key,value) VALUES('exercise_clocks_v1','1');
+		`); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`
+		CREATE TRIGGER IF NOT EXISTS credit_exercise_time AFTER UPDATE OF elapsed_ms ON lab_time
+		WHEN OLD.owner_exercise_id IS NOT NULL AND NEW.elapsed_ms > OLD.elapsed_ms
+		BEGIN
+			UPDATE exercise_visits SET elapsed_ms=elapsed_ms+NEW.elapsed_ms-OLD.elapsed_ms
+			WHERE user_id=OLD.user_id AND exercise_id=OLD.owner_exercise_id;
+		END;
 		CREATE TRIGGER IF NOT EXISTS release_lab_on_logout AFTER DELETE ON sessions
 		BEGIN
 			UPDATE lab_time SET
 				elapsed_ms=elapsed_ms+CASE WHEN OLD.expires>unixepoch()
 					AND CAST(unixepoch('subsec')*1000 AS INTEGER)-last_tick_ms BETWEEN 0 AND 15000
 					THEN CAST(unixepoch('subsec')*1000 AS INTEGER)-last_tick_ms ELSE 0 END,
-				owner_session='',owner_tab='',last_tick_ms=0 WHERE owner_session=OLD.id;
+				owner_session='',owner_tab='',last_tick_ms=0,owner_exercise_id=NULL WHERE owner_session=OLD.id;
 		END;`)
 	if err != nil {
 		return err
@@ -107,27 +134,31 @@ func (s *Store) TickLab(ctx context.Context, uid, lab, exercise int64, session, 
 	}
 	millis := now.UnixMilli()
 	lease := LabLease.Milliseconds()
+	exerciseID := sql.NullInt64{Int64: exercise, Valid: exercise > 0}
 	if visible {
 		_, err = tx.ExecContext(ctx, `UPDATE lab_time SET
 			elapsed_ms=elapsed_ms+CASE WHEN owner_session=? AND owner_tab=? AND ?-last_tick_ms BETWEEN 0 AND ? THEN ?-last_tick_ms ELSE 0 END,
-			owner_session=?,owner_tab=?,last_tick_ms=?
+			owner_session=?,owner_tab=?,last_tick_ms=?,owner_exercise_id=?
 			WHERE user_id=? AND lab_id=? AND ((owner_session=? AND owner_tab=? AND last_tick_ms<=?) OR ?-last_tick_ms>? OR owner_session='')`,
-			session, tab, millis, lease, millis, session, tab, millis,
+			session, tab, millis, lease, millis, session, tab, millis, exerciseID,
 			uid, lab, session, tab, millis, millis, lease)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE lab_time SET
 			elapsed_ms=elapsed_ms+CASE WHEN ?-last_tick_ms BETWEEN 0 AND ? THEN ?-last_tick_ms ELSE 0 END,
-			owner_session='',owner_tab='',last_tick_ms=0
-			WHERE user_id=? AND lab_id=? AND owner_session=? AND owner_tab=? AND last_tick_ms<=?`,
-			millis, lease, millis, uid, lab, session, tab, millis)
+			owner_session='',owner_tab='',last_tick_ms=0,owner_exercise_id=NULL
+			WHERE user_id=? AND lab_id=? AND owner_session=? AND owner_tab=? AND owner_exercise_id IS ? AND last_tick_ms<=?`,
+			millis, lease, millis, uid, lab, session, tab, exerciseID, millis)
 	}
 	if err != nil {
 		return LabClock{}, err
 	}
 	var clock LabClock
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT elapsed_ms FROM lab_time WHERE user_id=? AND lab_id=?),0),
-		EXISTS(SELECT 1 FROM lab_time WHERE user_id=? AND lab_id=? AND owner_session=? AND owner_tab=? AND ?-last_tick_ms BETWEEN 0 AND ?)`,
-		uid, lab, uid, lab, session, tab, millis, lease).Scan(&clock.ElapsedMS, &clock.Active)
+	err = tx.QueryRowContext(ctx, `SELECT
+		COALESCE(CASE WHEN ? IS NULL THEN (SELECT elapsed_ms FROM lab_time WHERE user_id=? AND lab_id=?)
+			ELSE (SELECT elapsed_ms FROM exercise_visits WHERE user_id=? AND exercise_id=?) END,0),
+		EXISTS(SELECT 1 FROM lab_time WHERE user_id=? AND lab_id=? AND owner_session=? AND owner_tab=?
+			AND owner_exercise_id IS ? AND ?-last_tick_ms BETWEEN 0 AND ?)`,
+		exerciseID, uid, lab, uid, exerciseID, uid, lab, session, tab, exerciseID, millis, lease).Scan(&clock.ElapsedMS, &clock.Active)
 	if err != nil {
 		return LabClock{}, err
 	}

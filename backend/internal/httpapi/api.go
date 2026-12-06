@@ -40,22 +40,20 @@ type bucket struct {
 	Until time.Time
 }
 type API struct {
-	Store            *store.Store
-	Auth             *auth.Service
-	Queue            *engine.Queue
-	Similarity       bool
-	codeReviewPython string
-	codeReviewSlot   chan struct{}
-	AppURL           string
-	mu               sync.Mutex
-	submitMu         sync.Mutex
-	imageSlots       chan struct{}
-	limits           map[string]bucket
-	trustedProxies   []*net.IPNet
+	Store          *store.Store
+	Auth           *auth.Service
+	Queue          *engine.Queue
+	Similarity     bool
+	AppURL         string
+	mu             sync.Mutex
+	submitMu       sync.Mutex
+	imageSlots     chan struct{}
+	limits         map[string]bucket
+	trustedProxies []*net.IPNet
 }
 
-func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarity bool, python string) http.Handler {
-	api := &API{Store: s, Auth: a, Queue: q, Similarity: similarity, AppURL: strings.TrimRight(url, "/"), limits: map[string]bucket{}, codeReviewPython: python, codeReviewSlot: make(chan struct{}, 1), imageSlots: make(chan struct{}, 2)}
+func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarity bool) http.Handler {
+	api := &API{Store: s, Auth: a, Queue: q, Similarity: similarity, AppURL: strings.TrimRight(url, "/"), limits: map[string]bucket{}, imageSlots: make(chan struct{}, 2)}
 	for _, value := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -95,7 +93,6 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarit
 	m.HandleFunc("GET /api/teacher/students", api.guard("teacher", api.students))
 	m.HandleFunc("GET /api/teacher/export", api.guard("teacher", api.export))
 	m.HandleFunc("PATCH /api/teacher/submissions/{id}/review", api.guard("teacher", api.reviewSubmission))
-	m.HandleFunc("GET /api/teacher/submissions/{id}/code-review", api.guard("teacher", api.codeReview))
 	m.HandleFunc("GET /api/teacher/submissions/{id}/editor-activity", api.guard("teacher", api.editorActivity))
 	m.HandleFunc("GET /api/teacher/submissions/{id}/similarity", api.guard("teacher", api.similarity))
 	m.HandleFunc("GET /api/teacher/catalog", api.guard("teacher", api.fullCatalog))
@@ -458,7 +455,7 @@ func (a *API) students(w http.ResponseWriter, r *http.Request) {
 		progress := []map[string]any{}
 		solved := 0
 		for _, e := range es {
-			progress = append(progress, map[string]any{"exercise_id": e.ID, "title": e.Title, "status": e.Status})
+			progress = append(progress, map[string]any{"exercise_id": e.ID, "title": e.Title, "status": e.Status, "elapsed_ms": e.ElapsedMS})
 			if e.Status == "passed" || e.Status == "warnings" {
 				solved++
 			}

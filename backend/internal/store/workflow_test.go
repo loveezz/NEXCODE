@@ -57,6 +57,65 @@ func TestLabClockCountsOneTabAndSavesProgress(t *testing.T) {
 	check("a", "first", 42*time.Second, true, 9000, true)
 }
 
+func TestExerciseClocksKeepSeparateTimesAndOneActiveLabLease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workflow.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.DB.Close() }()
+	if _, err := s.DB.Exec(`INSERT INTO users(id,full_name,group_name,role) VALUES(1,'STUDENT','01','student');
+		INSERT INTO labs(id,title,description,position) VALUES(10,'Lab','',1);
+		INSERT INTO exercises(id,lab_id,title,statement,template,tests) VALUES(11,10,'First','','',''),(12,10,'Second','','','');
+		INSERT INTO lab_time(user_id,lab_id,elapsed_ms,started_at) VALUES(1,10,20000,'before exercise clocks');
+		INSERT INTO sessions(id,user_id,kind,expires,created_at) VALUES('a',1,'student',unixepoch()+3600,'now');`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	check := func(exercise int64, tab string, offset time.Duration, visible bool, want int64, active bool) {
+		t.Helper()
+		got, err := s.TickLab(context.Background(), 1, 10, exercise, "a", tab, visible, now.Add(offset))
+		if err != nil || got.ElapsedMS != want || got.Active != active {
+			t.Fatalf("exercise %d at %s: got %+v (%v), expected %d, active=%t", exercise, offset, got, err, want, active)
+		}
+	}
+	check(11, "first", 0, true, 0, true)
+	check(12, "second", 2*time.Second, true, 0, false)
+	check(11, "first", 5*time.Second, false, 5000, false)
+	check(12, "second", 6*time.Second, true, 0, true)
+	check(11, "first", 7*time.Second, true, 5000, false)
+	check(12, "second", 10*time.Second, false, 4000, false)
+	check(0, "lab", 11*time.Second, true, 29000, true)
+	check(0, "lab", 12*time.Second, false, 30000, false)
+	if err := s.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(11, "first", 13*time.Second, true, 5000, true)
+	if _, err := s.DB.Exec(`UPDATE lab_time SET last_tick_ms=CAST(unixepoch('subsec')*1000 AS INTEGER)-1000 WHERE owner_session='a';
+		DELETE FROM sessions WHERE id='a';`); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.StudentProgress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exercises := progress[1]
+	if len(exercises) != 2 || exercises[0].ElapsedMS < 6000 || exercises[0].ElapsedMS > 20000 || exercises[1].ElapsedMS != 4000 {
+		t.Fatalf("incorrect exercise totals after logout: %+v", exercises)
+	}
+	labs, _, err := s.StudentActivity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := labs[1][0].ElapsedMS, exercises[0].ElapsedMS+exercises[1].ElapsedMS+21000; got != want {
+		t.Fatalf("lab total %d, expected %d", got, want)
+	}
+}
+
 func TestPasswordMigrationPreservesV2ProfilesAndPendingRoster(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v2.db")
 	s, err := Open(path)

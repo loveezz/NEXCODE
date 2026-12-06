@@ -868,15 +868,6 @@ export default function ExerciseEditor({ exerciseId }: { exerciseId: number }) {
                         Запустить с этими данными
                       </Button>
                     </div>
-                    {example.stdin && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setStdin(example.stdin)}
-                      >
-                        Подставить пример
-                      </Button>
-                    )}
                   </div>
                 ) : (
                   <>

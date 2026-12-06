@@ -80,10 +80,11 @@ type SubmissionPage struct {
 }
 
 type ExerciseProgress struct {
-	ID     int64
-	LabID  int64
-	Title  string
-	Status string
+	ID        int64
+	LabID     int64
+	Title     string
+	Status    string
+	ElapsedMS int64
 }
 
 // GroupAccess is used with lab alias l and the requesting account ID.
@@ -204,7 +205,7 @@ func (s *Store) StudentProgress() (map[int64][]ExerciseProgress, error) {
 		WHEN COALESCE(p.clean,0)=1 THEN 'passed'
 		WHEN COALESCE(p.passed,0)=1 THEN 'warnings'
 		WHEN COALESCE(p.started,0)=1 OR COALESCE(d.started,0)=1 OR v.exercise_id IS NOT NULL THEN 'in_progress'
-		ELSE 'not_started' END
+		ELSE 'not_started' END,COALESCE(v.elapsed_ms,0)
 	FROM users u CROSS JOIN exercises e JOIN labs l ON l.id=e.lab_id
 	LEFT JOIN submission_progress p ON p.user_id=u.id AND p.exercise_id=e.id
 	LEFT JOIN latest_check latest ON latest.user_id=u.id AND latest.exercise_id=e.id
@@ -220,7 +221,7 @@ func (s *Store) StudentProgress() (map[int64][]ExerciseProgress, error) {
 	for rows.Next() {
 		var uid int64
 		var e ExerciseProgress
-		if err = rows.Scan(&uid, &e.ID, &e.LabID, &e.Title, &e.Status); err != nil {
+		if err = rows.Scan(&uid, &e.ID, &e.LabID, &e.Title, &e.Status, &e.ElapsedMS); err != nil {
 			return nil, err
 		}
 		out[uid] = append(out[uid], e)

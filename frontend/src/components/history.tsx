@@ -27,74 +27,19 @@ const similarityPercent = new Intl.NumberFormat("ru-RU", {
   style: "percent",
   maximumFractionDigits: 1,
 });
-type CodeReview = {
-  status: "analyzed" | "insufficient_data" | "not_applicable";
-  reason?: string;
-  score: number;
-  review_suggested: boolean;
-  findings: { label: string; points: number; lines?: number[] }[];
+const modeLabels = {
+  check: "Автотесты",
+  review: "Ручная проверка",
+  run: "Запуск",
 };
 
-function CodeReviewPanel({
-  submissionId,
-  reviewerId,
-}: {
-  submissionId: number;
-  reviewerId: number;
-}) {
-  const { data, isPending, error, refetch } = useQuery({
-    queryKey: ["code-review", reviewerId, submissionId],
-    queryFn: ({ signal }) =>
-      api<CodeReview>(`/teacher/submissions/${submissionId}/code-review`, {
-        signal,
-      }),
-    retry: false,
-  });
-  if (isPending) return null;
+function SubmissionMode({ mode, review }: { mode: string; review?: string }) {
+  const kind =
+    mode === "run" ? "run" : mode === "review" || review ? "review" : "check";
   return (
-    <section className="code-review-panel" aria-labelledby="code-review-title">
-      <h4 id="code-review-title">Статический анализ кода</h4>
-      {error ? (
-        <p>
-          Анализ временно недоступен.{" "}
-          <Button size="sm" variant="ghost" onClick={() => refetch()}>
-            Повторить
-          </Button>
-        </p>
-      ) : data?.status === "not_applicable" ? (
-        <p>Статический анализ применяется к решениям на Python.</p>
-      ) : data?.status === "insufficient_data" ? (
-        <p>
-          {data.reason === "invalid_python"
-            ? "Синтаксическая ошибка помешала анализу."
-            : "Недостаточно данных для анализа."}
-        </p>
-      ) : data ? (
-        <>
-          <p>
-            <strong>Баллы по правилам — {data.score}</strong>
-            {data.review_suggested && " · Приоритет для ручного просмотра"}
-          </p>
-          <small>
-            Баллы отражают совпадения с правилами. Авторство по ним определить
-            нельзя.
-          </small>
-          <ul>
-            {data.findings.map(({ label, points, lines }) => (
-              <li key={label}>
-                {label}
-                {points !== 0 && (
-                  <strong> · {points > 0 ? `+${points}` : points}</strong>
-                )}
-                {lines?.length ? (
-                  <small> · Строки {lines.join(", ")}</small>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-    </section>
+    <span className={"mode-tag submission-mode submission-mode-" + kind}>
+      {modeLabels[kind]}
+    </span>
   );
 }
 
@@ -235,13 +180,7 @@ export default function HistoryView() {
                   </td>
                   {all && <td>{s.login}</td>}
                   <td>
-                    <span className="mode-tag">
-                      {s.mode === "run"
-                        ? "Запуск"
-                        : s.review
-                          ? "Ручная проверка"
-                          : "Автотесты"}
-                    </span>
+                    <SubmissionMode mode={s.mode} review={s.review} />
                   </td>
                   <td>
                     <Status status={s.status} />
@@ -265,7 +204,7 @@ export default function HistoryView() {
           </Link>
         </Empty>
       )}
-      {(before || history.data?.next_before) && (
+      {(before !== null || (history.data?.next_before ?? 0) > 0) && (
         <div className="journal-pagination">
           {before && (
             <Button
@@ -317,6 +256,10 @@ export default function HistoryView() {
               detail.data && (
                 <>
                   <div className="submission-meta">
+                    <SubmissionMode
+                      mode={detail.data.mode}
+                      review={detail.data.report.review}
+                    />
                     <Status status={detail.data.status} />
                     <span>{date(detail.data.created_at, true)}</span>
                     <Button asChild size="sm" variant="secondary">
@@ -383,14 +326,6 @@ export default function HistoryView() {
                       )}
                     </details>
                   )}
-                  {canReview &&
-                    ["check", "review"].includes(detail.data.mode) &&
-                    !detail.data.has_image && (
-                      <CodeReviewPanel
-                        submissionId={selected}
-                        reviewerId={currentUser.id}
-                      />
-                    )}
                   {canReview && detail.data.report.review === "pending" && (
                     <div className="review-form">
                       <label>

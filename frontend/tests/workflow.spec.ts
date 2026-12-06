@@ -218,6 +218,14 @@ test.describe("practice editor controls", () => {
     await page.getByRole("button", { name: "Входные данные" }).click();
     const stdin = page.getByRole("textbox", { name: "Стандартный ввод" });
     await expect(stdin).toHaveValue("100.5\n12\n65.0\n");
+    const example = page.getByRole("button", {
+      name: "Подставить пример",
+      exact: true,
+    });
+    await expect(example).toHaveCount(1);
+    await stdin.fill("200\n10\n30");
+    await example.click();
+    await expect(stdin).toHaveValue("100.5\n12\n65.0\n");
     await stdin.fill("200\n10\n30");
     for (const [name, endpoint, body] of [
       ["Запустить с этими данными", "/run", { stdin: "200\n10\n30" }],
@@ -579,7 +587,7 @@ test("teacher: semester date, group roster, namesakes, multiple devices and sess
     await two.close();
   }
 });
-test("student and teacher review an image and see saved lab time", async ({
+test("student and teacher review an image with separate exercise clocks", async ({
   page,
   browser,
   baseURL,
@@ -642,6 +650,18 @@ test("student and teacher review an image and see saved lab time", async ({
     .poll(() => page.locator(".lab-clock time").innerText())
     .not.toBe("00:00:00");
   await page.getByRole("link", { name: "К лабораторным" }).click();
+  const nextExercise = catalog.exercises.find(
+    (e: Exercise) => e.lab_id === exercise.lab_id && e.id !== exercise.id,
+  );
+  const nextClock = page.waitForResponse(
+    (response) =>
+      response.ok() &&
+      response.url().endsWith("/labs/" + exercise.lab_id + "/clock") &&
+      response.request().postDataJSON().exercise_id === nextExercise.id,
+  );
+  await page.goto("/exercise?id=" + nextExercise.id);
+  expect((await (await nextClock).json()).elapsed_ms).toBe(0);
+  await page.getByRole("link", { name: "К лабораторным" }).click();
 
   const staff = await browser.newContext({ baseURL });
   try {
@@ -695,6 +715,10 @@ test("student and teacher review an image and see saved lab time", async ({
     await teacher.getByRole("button", { name: "Прогресс и время" }).click();
     await expect(teacher.getByText("Время по лабораторным")).toBeVisible();
     await expect(teacher.getByText(/Начато ·/).first()).toBeVisible();
+    const taskProgress = teacher
+      .locator(".student-exercises > div")
+      .filter({ hasText: exercise.title });
+    await expect(taskProgress.locator(".mono")).not.toHaveText("00:00:00");
   } finally {
     await staff.close();
   }
