@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api, send } from "@/lib/api";
-import type { Catalog, Exercise, Lab } from "@/lib/types";
+import type { Catalog, Exercise, Lab, LoginOptions } from "@/lib/types";
 import { useUser } from "./shell";
 import { Empty, ErrorState, Loading } from "./common";
 import { Button } from "./ui/button";
@@ -36,6 +36,11 @@ export default function ManageView() {
   const catalog = useQuery({
     queryKey: ["full-catalog"],
     queryFn: () => api<Catalog>("/teacher/catalog"),
+    enabled: allowed,
+  });
+  const groups = useQuery({
+    queryKey: ["identity-settings"],
+    queryFn: () => api<LoginOptions>("/teacher/identity"),
     enabled: allowed,
   });
   const refresh = () => {
@@ -75,6 +80,9 @@ export default function ManageView() {
       body = {
         title: f.get("title"),
         description: f.get("description"),
+        group_id: f.has("group_id")
+          ? Number(f.get("group_id")) || null
+          : editing.value.group_id || null,
         position: Number(f.get("position")),
       };
     else
@@ -127,11 +135,13 @@ export default function ManageView() {
       labs: catalog.data.labs.map((l) => ({
         title: l.title,
         description: l.description,
+        group_id: l.group_id || null,
         position: l.position,
         exercises: catalog.data.exercises
           .filter((e) => e.lab_id === l.id)
           .map((e) => ({
             title: e.title,
+            kind: e.kind,
             statement: e.statement,
             template: e.template,
             tests: e.tests,
@@ -212,7 +222,12 @@ export default function ManageView() {
             practice.
           </p>
         </div>
-        <Button variant="ghost" size="sm" onClick={exportCatalog}>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!catalog.data}
+          onClick={exportCatalog}
+        >
           <Download size={14} />
           Скачать каталог
         </Button>
@@ -363,15 +378,37 @@ export default function ManageView() {
                 />
               </label>
               {editing.kind === "lab" ? (
-                <label>
-                  Описание
-                  <textarea
-                    name="description"
-                    defaultValue={editing.value.description}
-                    maxLength={10000}
-                    rows={3}
-                  />
-                </label>
+                <>
+                  <label>
+                    Описание
+                    <textarea
+                      name="description"
+                      defaultValue={editing.value.description}
+                      maxLength={10000}
+                      rows={3}
+                    />
+                  </label>
+                  <label>
+                    Учебная группа
+                    <select
+                      name="group_id"
+                      defaultValue={editing.value.group_id || ""}
+                      disabled={groups.isPending || !!groups.error}
+                    >
+                      <option value="">Все группы</option>
+                      {groups.data?.groups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    {groups.error && (
+                      <small className="form-error">
+                        Не удалось загрузить группы.
+                      </small>
+                    )}
+                  </label>
+                </>
               ) : (
                 <>
                   <label>
@@ -397,9 +434,8 @@ export default function ManageView() {
                       <option value="python_review">
                         Python · проверка преподавателем
                       </option>
-                      <option value="written">
-                        Письменный ответ / блок-схема
-                      </option>
+                      <option value="written">Письменный ответ</option>
+                      <option value="image">Блок-схема · изображение</option>
                     </select>
                   </label>
                   <label>
@@ -435,7 +471,8 @@ export default function ManageView() {
                     />
                     <small>
                       Один JSON на строку. Обязательные поля: stdin и stdout. До
-                      20 тестов. Для письменного ответа оставьте пустым.
+                      20 тестов. Для письменного ответа и изображения оставьте
+                      пустым.
                     </small>
                   </label>
                   <div className="form-grid">

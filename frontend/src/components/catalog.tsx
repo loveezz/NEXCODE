@@ -7,6 +7,7 @@ import { ArrowRight, BookOpen, Search, Terminal } from "lucide-react";
 import type { Catalog } from "@/lib/types";
 import { solved } from "@/lib/api";
 import { useCatalog } from "./dashboard";
+import LabClock from "./lab-clock";
 import { Empty, ErrorState, Loading, Progress, Status } from "./common";
 export default function CatalogView({
   initial,
@@ -93,6 +94,9 @@ export default function CatalogView({
         </select>
         <span>{visible.length} упражнений</span>
       </div>
+      {!progress && data.labs.some((item) => item.id === Number(lab)) && (
+        <LabClock key={lab} labId={Number(lab)} />
+      )}
       <div className="catalog-groups">
         {data.labs
           .filter((l) => visible.some((e) => e.lab_id === l.id))
@@ -151,7 +155,8 @@ export default function CatalogView({
                             {e.kind === "python"
                               ? e.test_count + " тестов"
                               : "Преподаватель"}{" "}
-                            {e.kind !== "written" && (
+                            {(e.kind === "python" ||
+                              e.kind === "python_review") && (
                               <>
                                 <span>·</span> {e.timeout_ms / 1000} с
                               </>

@@ -12,8 +12,10 @@ var practiceData []byte
 
 func (s *Store) migrateCatalog() error {
 	for table, fields := range map[string]map[string]string{
-		"labs":      {"archived": "INTEGER NOT NULL DEFAULT 0", "catalog_key": "TEXT NOT NULL DEFAULT ''", "document_url": "TEXT NOT NULL DEFAULT ''"},
-		"exercises": {"kind": "TEXT NOT NULL DEFAULT 'python'", "catalog_key": "TEXT NOT NULL DEFAULT ''", "archived": "INTEGER NOT NULL DEFAULT 0"},
+		"labs":        {"archived": "INTEGER NOT NULL DEFAULT 0", "catalog_key": "TEXT NOT NULL DEFAULT ''", "document_url": "TEXT NOT NULL DEFAULT ''", "group_id": "INTEGER REFERENCES groups(id)"},
+		"exercises":   {"kind": "TEXT NOT NULL DEFAULT 'python'", "catalog_key": "TEXT NOT NULL DEFAULT ''", "archived": "INTEGER NOT NULL DEFAULT 0"},
+		"submissions": {"manual_review_kind": "TEXT NOT NULL DEFAULT ''", "private_run": "INTEGER NOT NULL DEFAULT 0"},
+		"sessions":    {"last_seen_ms": "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		rows, err := s.DB.Query("PRAGMA table_info(" + table + ")")
 		if err != nil {
@@ -65,7 +67,10 @@ func (s *Store) Seed() error {
 		return fmt.Errorf("invalid practice catalog")
 	}
 	var current string
-	s.DB.QueryRow(`SELECT value FROM settings WHERE key='practice_catalog_version'`).Scan(&current)
+	err := s.DB.QueryRow(`SELECT value FROM settings WHERE key='practice_catalog_version'`).Scan(&current)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
 	if current == data.Version {
 		return nil
 	}
@@ -74,10 +79,10 @@ func (s *Store) Seed() error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE labs SET archived=1`); err != nil {
+	if _, err = tx.Exec(`UPDATE labs SET archived=1 WHERE source='demo' OR catalog_key<>''`); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE exercises SET archived=1"); err != nil {
+	if _, err = tx.Exec(`UPDATE exercises SET archived=1 WHERE catalog_key<>'' OR lab_id IN (SELECT id FROM labs WHERE source='demo')`); err != nil {
 		return err
 	}
 	for _, lab := range data.Labs {

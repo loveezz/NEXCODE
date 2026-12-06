@@ -1,7 +1,7 @@
 """Read/write workload for existing test students; optional real sandbox checks.
 
 Identities are read from an external JSON file, not command arguments.
-Never point this script at student accounts: it updates exercise 1 drafts.
+Never point this script at student accounts: it updates exercise drafts.
 """
 import argparse
 import concurrent.futures
@@ -15,11 +15,11 @@ import urllib.request
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://localhost:3000")
-    parser.add_argument("--accounts", required=True, help='JSON: [{"full_name":"Test Student","group_name":"TEST","code":"optional"}, ...]')
-    parser.add_argument("--login-delay", type=float, default=6.1, help="Seconds between logins; respects 10 attempts/min/IP")
+    parser.add_argument("--accounts", required=True, help='JSON: [{"login":"test-student","password":"test-password"}, ...]')
+    parser.add_argument("--login-delay", type=float, default=1.1, help="Seconds between logins; respects 60 attempts/min/IP")
     parser.add_argument("--users", type=int, default=30)
     parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--exercise", type=int, default=1)
+    parser.add_argument("--exercise", type=int, required=True, help="ID of a Python exercise for the test accounts")
     parser.add_argument("--execute", action="store_true", help="Also submit one real run per user")
     args = parser.parse_args()
     with open(args.accounts, encoding="utf-8") as source:
@@ -43,7 +43,7 @@ def main():
             request(opener, f"{args.url}/api/exercises/{args.exercise}/draft", {"code": "print(42)\n"}, "PUT")
         if args.execute:
             start = time.monotonic()
-            job = request(opener, f"{args.url}/api/exercises/{args.exercise}/submit", {"code": "print(42)", "mode": "run", "stdin": ""})
+            job = request(opener, f"{args.url}/api/exercises/{args.exercise}/run", {"code": "print(42)", "stdin": ""})
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
                 result = request(opener, f"{args.url}/api/submissions/{job['id']}")

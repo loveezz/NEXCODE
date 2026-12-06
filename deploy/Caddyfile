@@ -14,7 +14,7 @@
 
 	encode zstd gzip
 	request_body {
-		max_size 2MB
+		max_size 8MiB
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"

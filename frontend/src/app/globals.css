@@ -1,10 +1,7 @@
 @import "tailwindcss";
 
-.manual-note,
 .manual-review,
-.review-form,
-.diagram-preview,
-.virtual-file {
+.review-form {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px;
@@ -26,22 +23,6 @@
 .status-review {
   color: var(--blue);
   background: var(--surface-alt);
-}
-.virtual-file pre,
-.diagram-preview {
-  overflow: auto;
-  max-width: 100%;
-}
-.virtual-file pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 0.9375rem;
-}
-.diagram-preview svg {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: auto;
 }
 .review-form textarea {
   display: block;
@@ -1882,6 +1863,15 @@ tbody tr:hover {
   font-size: 1rem;
   min-height: 45px;
 }
+.auth-form-wrap [aria-invalid="true"] {
+  border-color: #bc6666;
+}
+.auth-field-error {
+  margin: -12px 0 19px;
+  color: #bc6666;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
 .password-field {
   position: relative;
 }
@@ -2049,23 +2039,34 @@ tbody tr:hover {
   border-radius: 7px;
   overflow: hidden;
 }
-.example label {
-  font-size: 0.8125rem;
-  gap: 0;
-  padding: 11px 12px 0;
-  color: var(--muted);
-  font-weight: 400;
+.example > div {
+  padding: 11px 12px;
   background: var(--surface-alt);
 }
-.example label + label {
+.example dt,
+.example-note,
+.example-file summary {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.example > div + div {
   border-top: 1px solid var(--border);
 }
+.example-note {
+  margin-bottom: 8px;
+}
+.example-file {
+  margin-top: 8px;
+}
+.example-file summary {
+  cursor: pointer;
+}
 .example pre {
-  margin: 0;
-  padding: 11px 0 12px;
+  margin: 7px 0 0;
   color: var(--text);
   font-size: 0.9375rem;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .statement-note {
   display: flex;
@@ -2143,8 +2144,38 @@ tbody tr:hover {
   height: 345px;
   min-height: 260px;
 }
+.editor-activity-option,
+.editor-activity-summary {
+  margin-block: 0.75rem;
+}
+.editor-activity-option label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.editor-activity-option small,
+.editor-activity-summary small {
+  display: block;
+  margin-top: 0.25rem;
+}
+.editor-activity-summary summary {
+  cursor: pointer;
+}
+.code-review-panel {
+  padding-block: 0.75rem;
+  border-block: 1px solid var(--border);
+}
+.code-review-panel ul {
+  list-style: disc;
+  padding-inline-start: 1.25rem;
+  margin-top: 0.5rem;
+}
+.code-review-panel small {
+  color: var(--muted);
+}
 .run-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 13px 14px;
@@ -2165,6 +2196,7 @@ tbody tr:hover {
 }
 .run-toolbar > div {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .console-panel {
@@ -2216,6 +2248,9 @@ tbody tr:hover {
   border: 0;
   padding: 32px 15px;
   background: transparent;
+}
+.stdin-controls > .button {
+  margin-top: 10px;
 }
 .console-body .empty-mark {
   font-size: 1.0625rem;
@@ -3228,8 +3263,11 @@ tbody tr:hover {
   .footer > span:last-child {
     display: none;
   }
+  .import-hint {
+    flex-wrap: wrap;
+  }
   .import-hint .button {
-    display: none;
+    margin-left: auto;
   }
   .exercise-row {
     padding: 19px;
@@ -3255,8 +3293,7 @@ tbody tr:hover {
   .nav-label,
   .nav-item > span,
   .help-card,
-  .profile > div,
-  .profile > .icon-button {
+  .profile > div {
     display: none;
   }
   .sidebar nav {
@@ -3277,6 +3314,7 @@ tbody tr:hover {
   }
   .profile {
     justify-content: center;
+    flex-direction: column;
   }
   .profile > .avatar {
     width: 31px;
@@ -3942,4 +3980,153 @@ tbody tr:hover {
   .global-search input {
     width: 170px;
   }
+}
+
+
+.lab-clock,
+.student-presence,
+.stdin-actions,
+.exercise-review > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lab-clock {
+  width: fit-content;
+  margin: 14px 0;
+  padding: 8px 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.exercise-review {
+  display: grid;
+  gap: 8px;
+  margin-block: 16px;
+}
+
+.image-answer-body,
+.account-form {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 16px;
+  padding: 20px;
+}
+
+.image-input,
+.account-form label,
+.admin-student-group {
+  display: grid;
+  gap: 6px;
+}
+
+.account-settings {
+  max-width: 520px;
+}
+
+.account-form {
+  justify-items: stretch;
+  padding: 12px 0 0;
+}
+
+.image-input input {
+  max-width: 100%;
+}
+
+.image-draft {
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.image-draft img,
+.submission-image-button img {
+  display: block;
+  max-width: 100%;
+  max-height: 350px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.submitted-image {
+  max-width: 100%;
+}
+
+.submission-image-button {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+  cursor: zoom-in;
+}
+
+.submission-image-button span,
+.submission-image-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.submission-image-dialog {
+  margin: auto;
+  padding: 12px;
+  width: min(94vw, 1120px);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.submission-image-dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+.submission-image-tools {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.submission-image-viewport {
+  overflow: auto;
+  max-height: 75vh;
+}
+
+.submission-image-viewport img {
+  display: block;
+  max-width: 100%;
+  max-height: 72vh;
+  margin-inline: auto;
+}
+
+.submission-image-viewport img.zoomed {
+  width: 200%;
+  height: auto;
+  max-width: none;
+  max-height: none;
+}
+
+.legacy-answer {
+  min-width: 0;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.student-presence {
+  margin: 8px 0 12px;
+}
+
+.student-exercises h4 {
+  margin-top: 10px;
+}
+
+.student-exercises small {
+  display: block;
 }

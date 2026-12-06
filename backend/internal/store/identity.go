@@ -35,8 +35,8 @@ const identityTables = `
  CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,invite_required INTEGER NOT NULL DEFAULT 0 CHECK(invite_required IN(0,1)));
  CREATE TABLE IF NOT EXISTS invite_codes(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES groups(id),code TEXT NOT NULL UNIQUE,full_name TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
- INSERT OR IGNORE INTO settings(key,value) VALUES('group_mode','free');
  CREATE TABLE IF NOT EXISTS staff_credentials(user_id INTEGER PRIMARY KEY REFERENCES users(id),login TEXT NOT NULL UNIQUE COLLATE NOCASE,password_hash TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS student_credentials(user_id INTEGER PRIMARY KEY REFERENCES users(id),login TEXT NOT NULL UNIQUE COLLATE NOCASE,password_hash TEXT NOT NULL,initial_password INTEGER NOT NULL DEFAULT 1);
  CREATE TABLE IF NOT EXISTS login_events(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id),full_name TEXT NOT NULL,group_name TEXT NOT NULL,ip TEXT NOT NULL,success INTEGER NOT NULL,reason TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS login_events_group_id ON login_events(group_name,id DESC);
  CREATE INDEX IF NOT EXISTS login_events_user_id ON login_events(user_id,id DESC);
@@ -47,7 +47,8 @@ const usersDDL = `CREATE TABLE users_identity_v2 (
  session_uuid TEXT,last_login_at TEXT NOT NULL DEFAULT '',last_login_ip TEXT NOT NULL DEFAULT '',
  blocked INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );`
-const userIndexes = `CREATE UNIQUE INDEX IF NOT EXISTS users_student_identity ON users(full_name,group_name) WHERE role='student' AND invite_code_id IS NULL;
+const userIndexes = `DROP INDEX IF EXISTS users_student_identity;
+ CREATE INDEX IF NOT EXISTS users_student_group ON users(group_name,full_name) WHERE role='student';
  CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN('student','staff')),expires INTEGER NOT NULL,created_at TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
  PRAGMA user_version=2;`
@@ -81,6 +82,22 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = s.migrateCatalog(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateEditorActivity(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateSimilarity(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateWorkflow(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.migrateStudents(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -188,6 +205,10 @@ func (s *Store) migrateIdentity(path string) error {
 				if _, er = tx.Exec(`INSERT INTO staff_credentials(user_id,login,password_hash) VALUES(?,?,?)`, u.id, u.login, u.hash); er != nil {
 					return er
 				}
+			} else if login := strings.TrimSpace(u.login); ValidStudentLogin(login) {
+				if er = saveInitialStudent(tx, u.id, login); er != nil {
+					return er
+				}
 			}
 		}
 		if _, err = tx.Exec(`DROP TABLE IF EXISTS password_resets; DROP TABLE IF EXISTS sessions; DROP TABLE users;`); err != nil {
@@ -209,18 +230,19 @@ func (s *Store) migrateIdentity(path string) error {
 	return tx.Commit()
 }
 
-const UserFields = `u.id,COALESCE(c.login,''),u.full_name,u.group_name,u.role,u.blocked,u.created_at,u.invite_code_id,u.last_login_at,u.last_login_ip`
+const UserFields = `u.id,COALESCE(sc.login,c.login,''),u.full_name,u.group_name,u.role,u.blocked,u.created_at,u.invite_code_id,u.last_login_at,u.last_login_ip,COALESCE(sc.initial_password,0)`
+const userSource = ` FROM users u LEFT JOIN staff_credentials c ON c.user_id=u.id LEFT JOIN student_credentials sc ON sc.user_id=u.id`
 
 func scanUser(row interface{ Scan(...any) error }) (u User, err error) {
-	err = row.Scan(&u.ID, &u.Login, &u.FullName, &u.GroupName, &u.Role, &u.Blocked, &u.Created, &u.InviteCodeID, &u.LastLoginAt, &u.LastLoginIP)
+	err = row.Scan(&u.ID, &u.Login, &u.FullName, &u.GroupName, &u.Role, &u.Blocked, &u.Created, &u.InviteCodeID, &u.LastLoginAt, &u.LastLoginIP, &u.InitialPassword)
 	u.Name = u.FullName
 	return
 }
 func (s *Store) User(id int64) (User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+UserFields+` FROM users u LEFT JOIN staff_credentials c ON c.user_id=u.id WHERE u.id=?`, id))
+	return scanUser(s.DB.QueryRow(`SELECT `+UserFields+userSource+` WHERE u.id=?`, id))
 }
 func (s *Store) Users(studentsOnly bool) ([]User, error) {
-	query := `SELECT ` + UserFields + ` FROM users u LEFT JOIN staff_credentials c ON c.user_id=u.id`
+	query := `SELECT ` + UserFields + userSource
 	if studentsOnly {
 		query += ` WHERE u.role='student'`
 	}

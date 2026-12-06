@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type Test struct {
@@ -74,6 +75,59 @@ type Report struct {
 	Error    string       `json:"error,omitempty"`
 	Review   string       `json:"review,omitempty"`
 	Feedback string       `json:"feedback,omitempty"`
+}
+
+const maxPersistedReportBytes = 512 << 10
+
+func truncateReportText(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	value = value[:limit]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value + "\n…[сокращено]"
+}
+
+func truncateReportFiles(files map[string]string) {
+	for name, content := range files {
+		files[name] = truncateReportText(content, 128)
+	}
+}
+
+func marshalReport(report *Report) []byte {
+	data, _ := json.Marshal(report)
+	if len(data) <= maxPersistedReportBytes {
+		return data
+	}
+	for i := range report.Results {
+		result := &report.Results[i]
+		result.Stdout = truncateReportText(result.Stdout, 2048)
+		result.Stderr = truncateReportText(result.Stderr, 2048)
+		result.Stdin = truncateReportText(result.Stdin, 2048)
+		result.Expected = truncateReportText(result.Expected, 2048)
+		result.Actual = truncateReportText(result.Actual, 2048)
+		truncateReportFiles(result.Files)
+		truncateReportFiles(result.InputFiles)
+		truncateReportFiles(result.ExpectedFiles)
+	}
+	if len(report.Lint) > 100 {
+		report.Lint = report.Lint[:100]
+	}
+	for i := range report.Lint {
+		report.Lint[i].Code = truncateReportText(report.Lint[i].Code, 32)
+		report.Lint[i].Message = truncateReportText(report.Lint[i].Message, 512)
+	}
+	data, _ = json.Marshal(report)
+	if len(data) <= maxPersistedReportBytes {
+		return data
+	}
+	report.Results = nil
+	report.Lint = nil
+	report.Error = "Подробный отчёт превышал 512 КБ и был сокращён"
+	data, _ = json.Marshal(report)
+	return data
 }
 
 // Only simple relative virtual filenames are accepted. No host paths or directories.
@@ -213,6 +267,9 @@ type Queue struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	Active   atomic.Int64
+	priority sync.Mutex
+	checks   int
+	preempt  context.CancelFunc
 }
 
 func NewQueue(s *store.Store, e Executor, workers, capacity int) *Queue {
@@ -225,13 +282,37 @@ func NewQueue(s *store.Store, e Executor, workers, capacity int) *Queue {
 	return q
 }
 func (q *Queue) Submit(j Job) bool {
+	q.priority.Lock()
+	defer q.priority.Unlock()
 	select {
 	case q.jobs <- j:
+		q.checks++
+		if q.preempt != nil {
+			q.preempt()
+		}
 		return true
 	default:
 		return false
 	}
 }
+func (q *Queue) RunWhenIdle(ctx context.Context, run func(context.Context)) {
+	q.priority.Lock()
+	if q.checks > 0 || q.preempt != nil || ctx.Err() != nil || q.ctx.Err() != nil {
+		q.priority.Unlock()
+		return
+	}
+	idle, cancel := context.WithCancel(ctx)
+	q.preempt = cancel
+	q.priority.Unlock()
+	defer func() {
+		cancel()
+		q.priority.Lock()
+		q.preempt = nil
+		q.priority.Unlock()
+	}()
+	run(idle)
+}
+
 func (q *Queue) Pending() int { return len(q.jobs) }
 func (q *Queue) Close()       { q.cancel(); q.wg.Wait() }
 func (q *Queue) worker() {
@@ -244,6 +325,9 @@ func (q *Queue) worker() {
 			q.Active.Add(1)
 			q.process(j)
 			q.Active.Add(-1)
+			q.priority.Lock()
+			q.checks--
+			q.priority.Unlock()
 		}
 	}
 }
@@ -255,7 +339,7 @@ func (q *Queue) process(j Job) {
 		if recover() != nil {
 			report.Error = "Ошибка обработчика исполнения"
 		}
-		b, _ := json.Marshal(report)
+		b := marshalReport(&report)
 		q.Store.DB.Exec(`UPDATE submissions SET status=?,report=? WHERE id=?`, status, string(b), j.ID)
 	}()
 	tests := []Test{{Stdin: j.Stdin, TimeoutMS: j.Exercise.TimeoutMS}}

@@ -12,7 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, send } from "@/lib/api";
-import type { User } from "@/lib/types";
+import type { LoginOptions, User } from "@/lib/types";
 import { useUser } from "./shell";
 import { ErrorState, Loading } from "./common";
 import { Button } from "./ui/button";
@@ -22,7 +22,13 @@ export default function AdminView() {
   const client = useQueryClient();
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState<number | null>(null);
+  const groups = useQuery({
+    queryKey: ["identity-settings"],
+    queryFn: () => api<LoginOptions>("/teacher/identity"),
+    enabled: me?.role === "admin",
+  });
   const users = useQuery({
     queryKey: ["users"],
     queryFn: () => api<User[]>("/admin/users"),
@@ -44,6 +50,7 @@ export default function AdminView() {
   async function update(u: User, values: Partial<User>) {
     setBusy(u.id);
     setError("");
+    setNotice("");
     try {
       await send(
         `/admin/users/${u.id}`,
@@ -53,6 +60,43 @@ export default function AdminView() {
       client.invalidateQueries({ queryKey: ["users"] });
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function modifyStudent(
+    u: User,
+    action: "group" | "reset-password",
+    groupId?: number,
+  ) {
+    if (
+      action === "reset-password" &&
+      !window.confirm(
+        "Сбросить пароль и завершить активные сессии этого учащегося?",
+      )
+    )
+      return;
+    setBusy(u.id);
+    setError("");
+    setNotice("");
+    try {
+      await send(
+        "/admin/students/" + u.id + "/" + action,
+        action === "group" ? { group_id: groupId } : {},
+        action === "group" ? "PUT" : "POST",
+      );
+      setNotice(
+        action === "group"
+          ? "Учебная группа изменена."
+          : "Пароль сброшен. Начальный пароль совпадает с логином.",
+      );
+      await Promise.all([
+        users.refetch(),
+        client.invalidateQueries({ queryKey: ["students"] }),
+        client.invalidateQueries({ queryKey: ["identity-settings"] }),
+      ]);
+    } catch (problem) {
+      setError((problem as Error).message);
     } finally {
       setBusy(null);
     }
@@ -94,6 +138,11 @@ export default function AdminView() {
           </div>
         ))}
       </div>
+      {notice && (
+        <p role="status" className="notice">
+          {notice}
+        </p>
+      )}
       {metrics.error && (
         <ErrorState error={metrics.error} retry={() => metrics.refetch()} />
       )}
@@ -103,8 +152,8 @@ export default function AdminView() {
           <strong>Служебные аккаунты настраиваются отдельно</strong>
           <p>
             Преподавателей и администраторов добавляют через конфигурацию с
-            bcrypt-хэшами. Ученические записи остаются без паролей. Группы,
-            сроки и журнал доступны в разделе «Группы и вход».
+            bcrypt-хэшами. Группы, сроки и журнал доступны в разделе «Группы и
+            вход».
           </p>
         </div>
         <Button asChild variant="secondary" size="sm">
@@ -161,7 +210,44 @@ export default function AdminView() {
                         </strong>
                       </div>
                     </td>
-                    <td>{u.role === "student" ? u.group_name : u.login}</td>
+                    <td>
+                      {u.role === "student" ? (
+                        <div className="admin-student-group">
+                          <select
+                            aria-label={"Группа учащегося " + u.full_name}
+                            value={
+                              groups.data?.groups.find(
+                                (g) => g.name === u.group_name,
+                              )?.id ?? ""
+                            }
+                            disabled={
+                              busy === u.id ||
+                              groups.isPending ||
+                              !!groups.error
+                            }
+                            onChange={(event) =>
+                              modifyStudent(
+                                u,
+                                "group",
+                                Number(event.target.value),
+                              )
+                            }
+                          >
+                            <option value="" disabled>
+                              {u.group_name || "Выберите группу"}
+                            </option>
+                            {groups.data?.groups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name}
+                              </option>
+                            ))}
+                          </select>
+                          <small>Логин {u.login}</small>
+                        </div>
+                      ) : (
+                        u.login
+                      )}
+                    </td>
                     <td>
                       {u.role === "student" ? (
                         <span className="mode-tag">Студент</span>
@@ -189,11 +275,21 @@ export default function AdminView() {
                     <td>
                       <div className="table-actions">
                         {u.role === "student" && (
-                          <Button asChild variant="secondary" size="sm">
-                            <Link href={`/identity?student=${u.id}`}>
-                              Журнал и сессии
-                            </Link>
-                          </Button>
+                          <>
+                            <Button asChild variant="secondary" size="sm">
+                              <Link href={`/identity?student=${u.id}`}>
+                                Журнал и сессии
+                              </Link>
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={busy === u.id}
+                              onClick={() => modifyStudent(u, "reset-password")}
+                            >
+                              Сбросить пароль
+                            </Button>
+                          </>
                         )}
                         <button
                           className="icon-button"

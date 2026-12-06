@@ -107,7 +107,7 @@ func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip string) (string, time.
 	if _, err = tx.Exec(`DELETE FROM sessions WHERE expires<?`, time.Now().Unix()); err != nil {
 		return "", expiry, err
 	}
-	if _, err = tx.Exec(`INSERT INTO sessions(id,user_id,kind,expires,created_at) VALUES(?,?,?,?,?)`, id.String(), uid, kind, expiry.Unix(), now); err != nil {
+	if _, err = tx.Exec(`INSERT INTO sessions(id,user_id,kind,expires,created_at,last_seen_ms) VALUES(?,?,?,?,?,?)`, id.String(), uid, kind, expiry.Unix(), now, time.Now().UnixMilli()); err != nil {
 		return "", expiry, err
 	}
 	if _, err = tx.Exec(`UPDATE users SET session_uuid=?,last_login_at=?,last_login_ip=? WHERE id=?`, id.String(), now, ip, uid); err != nil {
@@ -117,89 +117,6 @@ func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip string) (string, time.
 		return "", expiry, err
 	}
 	return id.String(), expiry, nil
-}
-func (s *Service) StudentLogin(w http.ResponseWriter, name, group, code, ip string) (store.User, error) {
-	tx, err := s.Store.DB.Begin()
-	if err != nil {
-		return store.User{}, err
-	}
-	defer tx.Rollback()
-	var mode string
-	if err = tx.QueryRow(`SELECT value FROM settings WHERE key='group_mode'`).Scan(&mode); err != nil {
-		return store.User{}, err
-	}
-	var gid int64
-	var required bool
-	err = tx.QueryRow(`SELECT id,invite_required FROM groups WHERE name=?`, group).Scan(&gid, &required)
-	if errors.Is(err, sql.ErrNoRows) {
-		if mode != "free" {
-			return store.User{}, ErrDenied
-		}
-		res, er := tx.Exec(`INSERT INTO groups(name) VALUES(?)`, group)
-		if er != nil {
-			return store.User{}, er
-		}
-		gid, _ = res.LastInsertId()
-	} else if err != nil {
-		return store.User{}, err
-	}
-	var uid int64
-	var blocked bool
-	if required {
-		code = strings.ToUpper(strings.TrimSpace(code))
-		if !ValidCode(code) {
-			return store.User{}, ErrDenied
-		}
-		var invite int64
-		if err = tx.QueryRow(`SELECT id FROM invite_codes WHERE group_id=? AND code=? AND full_name=?`, gid, code, name).Scan(&invite); errors.Is(err, sql.ErrNoRows) {
-			return store.User{}, ErrDenied
-		} else if err != nil {
-			return store.User{}, err
-		}
-		err = tx.QueryRow(`SELECT id,blocked FROM users WHERE invite_code_id=? AND role='student'`, invite).Scan(&uid, &blocked)
-		if errors.Is(err, sql.ErrNoRows) {
-			// Adopt one existing passwordless profile, preserving its drafts and submissions.
-			err = tx.QueryRow(`SELECT id,blocked FROM users WHERE full_name=? AND group_name=? AND role='student' AND invite_code_id IS NULL`, name, group).Scan(&uid, &blocked)
-			if err == nil {
-				_, err = tx.Exec(`UPDATE users SET invite_code_id=? WHERE id=?`, invite, uid)
-			} else if errors.Is(err, sql.ErrNoRows) {
-				var res sql.Result
-				res, err = tx.Exec(`INSERT INTO users(full_name,group_name,invite_code_id,role) VALUES(?,?,?,'student')`, name, group, invite)
-				if err == nil {
-					uid, _ = res.LastInsertId()
-				}
-			}
-		}
-	} else {
-		err = tx.QueryRow(`SELECT id,blocked FROM users WHERE full_name=? AND group_name=? AND role='student' ORDER BY id LIMIT 1`, name, group).Scan(&uid, &blocked)
-		if errors.Is(err, sql.ErrNoRows) {
-			var res sql.Result
-			res, err = tx.Exec(`INSERT INTO users(full_name,group_name,role) VALUES(?,?,'student')`, name, group)
-			if err == nil {
-				uid, _ = res.LastInsertId()
-			}
-		}
-	}
-	if err != nil {
-		return store.User{}, err
-	}
-	if blocked {
-		return store.User{}, ErrDenied
-	}
-	sid, expiry, err := s.issueTx(tx, uid, "student", ip)
-	if err != nil {
-		return store.User{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return store.User{}, err
-	}
-	u, err := s.Store.User(uid)
-	if err != nil {
-		return store.User{}, err
-	}
-	s.cookie(w, sid, expiry)
-	s.log(name, group, ip, "success", "student")
-	return u, nil
 }
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("nexcode-timing-placeholder"), 12)
@@ -258,7 +175,7 @@ func (s *Service) Read(r *http.Request) (store.User, string, error) {
 	if err != nil {
 		return u, "", err
 	}
-	if u.Blocked || (kind == "student" && u.Role != "student") || (kind == "staff" && u.Role == "student") {
+	if u.Blocked || (kind == "student" && (u.Role != "student" || u.Login == "")) || (kind == "staff" && u.Role == "student") {
 		return store.User{}, "", ErrDenied
 	}
 	return u, c.Value, nil
@@ -269,11 +186,14 @@ func (s *Service) Refresh(w http.ResponseWriter, id string) {
 		s.cookie(w, id, time.Unix(expiry, 0))
 	}
 }
-func (s *Service) Logout(w http.ResponseWriter, r *http.Request) {
+func (s *Service) Logout(w http.ResponseWriter, r *http.Request) error {
 	if c, err := r.Cookie("nexcode_session"); err == nil {
-		s.Store.DB.Exec(`DELETE FROM sessions WHERE id=?`, c.Value)
+		if _, err = s.Store.DB.Exec(`DELETE FROM sessions WHERE id=?`, c.Value); err != nil {
+			return err
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: "nexcode_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode})
+	return nil
 }
 func (s *Service) log(name, group, ip, result, kind string) {
 	logger := s.Logger
@@ -295,7 +215,7 @@ func ValidCode(code string) bool {
 		return false
 	}
 	for _, r := range code {
-		if !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') {
+		if !(r >= 'A' && r <= 'Z') && !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') {
 			return false
 		}
 	}

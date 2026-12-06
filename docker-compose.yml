@@ -64,6 +64,7 @@ services:
       SEED_PRACTICE: ${SEED_PRACTICE:-true}
       WORKERS: ${WORKERS:-2}
       QUEUE_CAPACITY: 64
+      CODE_SIMILARITY_ENABLED: ${CODE_SIMILARITY_ENABLED:-false}
     volumes: ["database:/data", "logs:/logs", "./config:/config:ro"]
     networks: [web, execution]
     depends_on:
@@ -73,6 +74,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=16m,uid=10001,gid=10001,mode=0700,noexec,nosuid,nodev"]
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/api/health"]
       interval: 15s

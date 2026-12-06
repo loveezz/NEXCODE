@@ -57,7 +57,7 @@ for key, filename, topic in SPECS:
     DATA[key]=original_tasks(key,lines)
     AUTHORS[key]={"file":filename,"sha256":hashlib.sha256((ROOT/"practice"/filename).read_bytes()).hexdigest()}
 
-catalog = {"version":"practice-2026-11-17-v1", "sources":AUTHORS, "labs":[]}
+catalog = {"version":"practice-2026-11-30-v1", "sources":AUTHORS, "labs":[]}
 by_lab={}
 for position,(key,filename,topic) in enumerate(SPECS,1):
     lab={"key":"practice-"+key,"title":f"Лабораторная работа {key.replace('-', '–')} · {topic}",
@@ -75,19 +75,23 @@ def case(stdin="", stdout="", files=None, expected_files=None, denied_files=None
 def add(lab, number, title, contract="", tests=None, template="", kind="python"):
     original=DATA[lab][number]
     if kind=="written":
-        contract=contract or "Запишите ответ здесь: словесный алгоритм, таблицу и/или блок-схему. Для схем можно использовать Mermaid (flowchart TD) с предпросмотром. Ответ проверяет преподаватель; автотестов нет."
+        contract=contract or "Запишите словесный алгоритм или таблицу по условию и отправьте ответ на проверку преподавателю."
+        tests=[]
+    elif kind=="image":
+        contract="Составьте блок-схему по заданию и прикрепите один снимок или скриншот в формате PNG, JPG, JPEG или WEBP. Отправьте изображение на проверку преподавателю."
         tests=[]
     elif kind=="python_review":
-        contract += "\n\nДанные и оформление выбирайте по условию. Кнопка «Запустить» позволяет проверить программу. Сдайте код преподавателю: автоматическая оценка за свободный выбор данных не выставляется."
-        tests=tests or [case()]
+        contract += "\n\nДанные и оформление выбирайте по условию. Кнопка «Запустить» позволяет проверить программу. Для проверки преподавателем нажмите «Отправить на проверку»."
+        if not tests:
+            raise ValueError(f"Example required: {lab} {number}")
     elif not tests:
         raise ValueError("Autotests required: "+lab+" "+number)
     exercise={"catalog_key":f"practice-{lab}:{number}","title":f"{number}. {title}",
               "statement":original+"\n\nФормат выполнения в NEXCODE\n"+contract,
-              "template":template or ("# Напишите ответ\n" if kind=="written" else "# Напишите программу по условию\n"),
+              "template":"" if kind=="image" else template or ("# Напишите ответ\n" if kind=="written" else "# Напишите программу по условию\n"),
               "tests":"\n".join(json.dumps(t,ensure_ascii=False,separators=(",",":")) for t in tests),
               "kind":kind,"timeout_ms":5000,"memory_mb":128,
-              "difficulty":"Письменная работа" if kind=="written" else "Индивидуальное" if "Индивидуальное" in original else "Практика",
+              "difficulty":"Блок-схема" if kind=="image" else "Письменная работа" if kind=="written" else "Индивидуальное" if "Индивидуальное" in original else "Практика",
               "position":len(by_lab[lab]["exercises"])+1}
     by_lab[lab]["exercises"].append(exercise)
 
@@ -96,17 +100,23 @@ titles=["Алгоритм приготовления бутерброда","Пе
         "Блок-схема перехода дороги","Блок-схема выбора прогулки","Знак числа","Блок-схема факториала","Корзина с яблоками"]
 for index,title in enumerate(titles,1):
     template="Мой алгоритм:\n1. \n\nТаблица шагов:\nНомер | Действие | Пояснение\n"
-    if index>=7: template='flowchart TD\n    start([Начало]) --> step["Опишите действие"]\n    step --> finish([Конец])\n'
-    add("1-2",f"3.{index}",title,template=template,kind="written")
+    add("1-2",f"3.{index}",title,template=template,kind="image" if index>=7 else "written")
+
 
 L="3-4"
-add(L,"3.1.1","Сведения о маршрутизаторе",kind="python_review")
-add(L,"3.1.2","Сведения о канале связи",kind="python_review")
-add(L,"3.2.1","Значения переменных и их типы",kind="python_review")
+router_values=["Router-01", "192.168.1.1", 8, 45.5, 100, True, "active"]
+channel_values=["Канал 1", "TCP", 100, 45, 1.5, False]
+add(L,"3.1.1","Сведения о маршрутизаторе",
+    tests=[case(stdout="Название: Router-01\nIP-адрес: 192.168.1.1\nПорты: 8\nТемпература: 45.5 °C\nСкорость: 100 Мбит/с\nПодключён: True\nСтатус: active\n")],kind="python_review")
+add(L,"3.1.2","Сведения о канале связи",
+    tests=[case(stdout="Канал: Канал 1\nПротокол: TCP\nПропускная способность: 100 Мбит/с\nЗадержка: 45 мс\nПотери пакетов: 1.5%\nАвария: False\n")],kind="python_review")
+add(L,"3.2.1","Значения переменных и их типы",
+    tests=[case(stdout="".join(f"{value} {type(value)}\n" for value in router_values+channel_values))],kind="python_review")
 add(L,"3.2.2","Преобразование введённых данных",
     "Три строки: скорость (float), число устройств (int), температура (float). Выведите на отдельных строках значение и type() через пробел. Приглашения ко вводу не выводите.",
     [case("100.5\n12\n65.0\n","100.5 <class 'float'>\n12 <class 'int'>\n65.0 <class 'float'>\n"),
-     case("0\n0\n-5.25\n","0.0 <class 'float'>\n0 <class 'int'>\n-5.25 <class 'float'>\n")],
+     case("0\n0\n-5.25\n","0.0 <class 'float'>\n0 <class 'int'>\n-5.25 <class 'float'>\n"),
+     case("1e3\n+007\n2.5e1\n","1000.0 <class 'float'>\n7 <class 'int'>\n25.0 <class 'float'>\n")],
     "speed = float(input())\ndevices = int(input())\ntemperature = float(input())\n# Выведите значения и типы\n")
 add(L,"3.3.1","Потери 75 из 5000 пакетов",
     "Ввод отсутствует. Выведите три строки: получено пакетов (целое), процент потерь (2 знака после точки), отношение потерянных к полученным (6 знаков).",
@@ -131,7 +141,8 @@ add(L,"3.5.1","Цикл проверки устройств","Ввод отсу�
     [case(stdout="".join(f"Начало проверки: {x}\n" for x in devices))])
 add(L,"3.5.2","Состояние каждой задержки","Ввод отсутствует. Выведите по строке для каждого значения исходного списка, сообщения точно как в условии.",
     [case(stdout="".join(("Проблемная задержка" if x>100 else "Задержка в норме")+"\n" for x in [45,80,120,150,60,95]))])
-add(L,"3.5.3","Пакеты с потерями выше 5%","Самостоятельно выберите количество отправленных пакетов и поясните этот выбор в комментарии. Проценты вычисляйте по отправленным и потерянным пакетам.",kind="python_review")
+add(L,"3.5.3","Пакеты с потерями выше 5%","Самостоятельно выберите количество отправленных пакетов и поясните этот выбор в комментарии. Проценты вычисляйте по отправленным и потерянным пакетам.",
+    [case(stdout="Отправлено пакетов= 100, потеряно пакетов= 7, процент потерь=7.0\nОтправлено пакетов= 100, потеряно пакетов= 10, процент потерь=10.0\n")],kind="python_review")
 add(L,"3.5.4","Диапазон и чётные числа","Ввод отсутствует. Первая строка — числа 1…50 через пробел; вторая — чётные 2…50 через пробел.",
     [case(stdout=" ".join(map(str,range(1,51)))+"\n"+" ".join(map(str,range(2,51,2)))+"\n")])
 add(L,"3.5.5","Пять попыток подключения","Ввод отсутствует. Для каждой попытки — строка «Попытка N». После пятой — «Последняя попытка подключения.».",
@@ -171,9 +182,6 @@ add(L,"3.1.2","Операции со списком устройств",
     "Ввод отсутствует. Выведите: исходный список; первое имя; последнее имя; количество после добавления и удаления; наличие Router-02 (True/False); отсортированный итоговый список. По одной строке.",
     [case(stdout=str(devices)+"\nRouter-01\nAccessPoint-01\n5\nTrue\n"+str(sorted([x for x in devices if x!="Switch-01"]+["Firewall-01"]))+"\n")],
     "devices = "+repr(devices)+"\n")
-add(L,"3.2.1","Методы словаря устройства",kind="python_review")
-add(L,"3.2.2","Изменение и очистка словаря","В условии temperature уже присутствует после 3.2.1: покажите добавление при отсутствии ключа или изменение существующего значения.",kind="python_review")
-add(L,"3.2.3","Таблица пяти устройств",kind="python_review")
 equipment=[
     {"name":"Router-01","ip":"192.168.1.1","status":"active","latency":45},
     {"name":"Router-02","ip":"192.168.1.2","status":"error","latency":120},
@@ -181,6 +189,17 @@ equipment=[
     {"name":"Switch-02","ip":"192.168.1.4","status":"offline","latency":150},
     {"name":"AccessPoint-01","ip":"192.168.1.5","status":"active","latency":60},
 ]
+sample_router={**equipment[0],"device_type":"router","temperature":45.5}
+add(L,"3.2.1","Методы словаря устройства",tests=[case(stdout=(
+    f"{sample_router['name']}\n{sample_router['ip']}\n"
+    f"{list(sample_router)}\n{list(sample_router.values())}\n{list(sample_router.items())}\n"
+))],kind="python_review")
+add(L,"3.2.2","Изменение и очистка словаря","В условии temperature уже присутствует после 3.2.1: покажите добавление при отсутствии ключа или изменение существующего значения.",
+    [case(stdout="Ключ name присутствует: True\nКлюч ip присутствует: True\nУдалённая задержка: 45\n{}\n")],kind="python_review")
+equipment_table="Имя | IP-адрес | Статус | Задержка (мс)\n"+"".join(
+    f"{d['name']} | {d['ip']} | {d['status']} | {d['latency']}\n" for d in equipment
+)
+add(L,"3.2.3","Таблица пяти устройств",tests=[case(stdout=equipment_table)],kind="python_review")
 short_equipment=[{"name":"A","ip":"10.0.0.1","status":"active","latency":100}]
 def jsonline(value): return json.dumps(value,ensure_ascii=False)+"\n"
 list_template="import json\ndevices = json.loads(input())\n# Ввод списка словарей уже выполнен; решите задание\n"
@@ -189,7 +208,9 @@ add(L,"3.2.4","Фильтрация устройств",
     [case(jsonline(ds),"\n".join(label+": "+(" ".join(d["name"] for d in ds if predicate(d)) or "-") for label,predicate in [("error",lambda d:d["status"]=="error"),("warning",lambda d:d["status"]=="warning"),("latency",lambda d:d["latency"]>100)])+"\n") for ds in [equipment,short_equipment,[]]],list_template)
 add(L,"3.3.1","Поиск устройства с break",
     "Ввод: JSON-список словарей, затем имя. Найдите первое совпадение и выведите «Найдено: ИМЯ IP»; если нет — «Устройство не найдено». Чтение списка готово в шаблоне.",
-    [case(jsonline(equipment)+target+"\n",next((f"Найдено: {d['name']} {d['ip']}\n" for d in equipment if d["name"]==target),"Устройство не найдено\n")) for target in ["Router-02","Missing"]],list_template+"target = input()\n")
+    [case(jsonline(equipment)+target+"\n",next((f"Найдено: {d['name']} {d['ip']}\n" for d in equipment if d["name"]==target),"Устройство не найдено\n")) for target in ["Router-02","Missing"]]+[
+        case(jsonline([{**d,"name":"Router-01"} for d in equipment[:2]])+"Router-01\n","Найдено: Router-01 192.168.1.1\n"),
+    ],list_template+"target = input()\n")
 add(L,"3.3.2","Первая задержка выше 100",
     "Используйте обновлённый список после 3.1.1: 45, 80, 200, 120, 150, 60, 95. Выведите первое значение >100. Ввод отсутствует.",
     [case(stdout="200\n")],"latencies = [45, 80, 200, 120, 150, 60, 95]\n")
@@ -219,8 +240,10 @@ add(L,"3.4.9","Функция состояния устройства","Ввод
 add(L,"3.4.10","Функция подсчёта ошибок","Ввод: JSON-список словарей. Выведите целое число, возвращённое функцией.",[case(jsonline(ds),str(sum(d["status"]=="error" for d in ds))+"\n") for ds in [equipment,[],[equipment[1],equipment[1]]]],list_template)
 add(L,"3.4.11","Функция списка проблемных имён","Ввод: JSON-список словарей. Функция возвращает список имён с latency >100. Выведите их по одному на строке; если список пуст — «Нет устройств».",
     [case(jsonline(ds),"".join(d["name"]+"\n" for d in ds if d["latency"]>100) or "Нет устройств\n") for ds in [equipment,[],short_equipment]],list_template)
-add(L,"3.5.1","Функции мониторинга устройств","Выберите собственные устройства и значения полей; покажите хотя бы одно исправное и одно проблемное устройство. Поясните правило проблемного состояния.",kind="python_review")
-add(L,"3.5.2","Функции анализа измерений","Сохраните пороги из условия: задержка >100 мс или потери >5%. Данные списка выберите самостоятельно; проверьте также граничные значения.",kind="python_review")
+add(L,"3.5.1","Функции мониторинга устройств","Выберите собственные устройства и значения полей; покажите хотя бы одно исправное и одно проблемное устройство. Поясните правило проблемного состояния.",
+    [case(stdout="Router-01, 192.168.1.1, active, 45 мс — норма\nRouter-02, 192.168.1.2, error, 120 мс — проблема\nПроблемных устройств: 1\nRouter-02\n")],kind="python_review")
+add(L,"3.5.2","Функции анализа измерений","Сохраните пороги из условия: задержка >100 мс или потери >5%. Данные списка выберите самостоятельно; проверьте также граничные значения.",
+    [case(stdout="Router-01: 100 мс, 5% — норма\nRouter-02: 120 мс, 2% — проблема\nSwitch-01: 80 мс, 6% — проблема\nПроблемных измерений: 2\nRouter-02, Switch-01\nСредняя задержка: 100.00 мс\n")],kind="python_review")
 add(L,"3.6.1","Рекурсивный факториал","Одна строка: n (0…20). Выведите n!, вычисленный рекурсивной функцией.",
     [case(f"{n}\n",str(__import__("math").factorial(n))+"\n") for n in [0,1,5,10,20]])
 add(L,"3.6.2","Рекурсивные квадраты до нуля","Одна строка: n (0…100). Выведите квадраты от n до 0 в одной строке через пробел; используйте рекурсию.",
@@ -244,8 +267,12 @@ assert len(log_lines)==12 and len(long_lines)==50
 file_note="Файлы учебные и хранятся в памяти отдельного запуска. Используйте open() с относительным именем и encoding='utf-8'; файлы сервера недоступны. Исходные файлы показаны рядом с редактором."
 add(L,"3.1","Организация рабочей папки",
     "В браузере основной main.py уже открыт в редакторе. Запишите дерево своей рабочей папки, названия программ и будущих текстовых файлов и кратко поясните их назначение. Это письменная организационная часть, её проверяет преподаватель.",kind="written",template="Структура рабочей папки:\n\nНазначение файлов:\n")
-add(L,"3.2","Запись и чтение сведений об устройстве",file_note+"\nПоля и значения выберите самостоятельно; запишите network_info.txt и прочитайте его обратно. Ориентируйтесь на пример из документа.",kind="python_review")
-add(L,"3.3","Построчное чтение пяти устройств",file_note+"\nВ листинге приведены три примера имени, но условие требует пять устройств. Самостоятельно дополните список до пяти и создайте devices.txt.",kind="python_review")
+network_info="Название устройства: Router-01\nIP-адрес: 192.168.1.1\nТип оборудования: маршрутизатор\nСтатус: active\n"
+add(L,"3.2","Запись и чтение сведений об устройстве",file_note+"\nПоля и значения выберите самостоятельно; запишите network_info.txt и прочитайте его обратно. Ориентируйтесь на пример из документа.",
+    [case(stdout=network_info,expected_files={"network_info.txt":network_info})],kind="python_review")
+device_lines="\n".join(devices)+"\n"
+add(L,"3.3","Построчное чтение пяти устройств",file_note+"\nВ листинге приведены три примера имени, но условие требует пять устройств. Самостоятельно дополните список до пяти и создайте devices.txt.",
+    [case(stdout=device_lines,expected_files={"devices.txt":device_lines})],kind="python_review")
 measurement_cases=[]
 for values in [[45,80,120,150],[0,100,101],[]]:
     measurement_cases.append(case(files={"measurements.txt":"".join(f"{x}\n" for x in values)},stdout="".join(f"{x}\n" for x in values if x>100)))
@@ -257,7 +284,8 @@ for value in [small_log,LOG,""]:
     output="ERROR:\n"+"".join(x+"\n" for x in rows if "ERROR" in x)+"WARNING:\n"+"".join(x+"\n" for x in rows if "WARNING" in x)+f"Количество WARNING: {sum('WARNING' in x for x in rows)}\n"
     log_cases.append(case(stdout=output,files={"network.log":value}))
 add(L,"3.5","Ошибки и предупреждения журнала",file_note+"\nnetwork.log подготовлен. Выведите «ERROR:», затем строки с ERROR; «WARNING:», затем строки с WARNING; в конце «Количество WARNING: N». Сохраните порядок строк.",log_cases)
-add(L,"3.6","Режимы записи w и a",file_note+"\nСоздайте report36.txt в режиме w, затем дополните в режиме a. Данные отчёта выберите самостоятельно. Преподаватель проверит сохранение исходных записей.",kind="python_review")
+add(L,"3.6","Режимы записи w и a",file_note+"\nСоздайте report36.txt в режиме w, затем дополните в режиме a. Данные отчёта выберите самостоятельно. Преподаватель проверит сохранение исходных записей.",
+    [case(expected_files={"report36.txt":"ОТЧЁТ ПО ПРОВЕРКЕ СЕТЕВОГО ОБОРУДОВАНИЯ\nRouter-01: доступен\n10:35 Switch-01: восстановлено соединение\n"})],kind="python_review")
 report_cases=[]
 stats_cases=[]
 for value in [LOG,"2026-10-07 10:00:00 Router-01 INFO Link up\n",""]:
@@ -275,11 +303,15 @@ add(L,"3.8.2","Обработка ошибки температуры",
     "Одна строка: корректное конечное число или текст. При успешном float() выведите число с 2 знаками после точки, при ValueError — «Ошибка: введите число».",
     [case("36.6\n","36.60\n"),case("-5\n","-5.00\n"),case("тепло\n","Ошибка: введите число\n")])
 add(L,"3.9.1","Обработка отсутствующего файла",file_note+"\nИмя файла вводится одной строкой. При успехе выведите содержимое, при FileNotFoundError — «Файл не найден».",
-    [case("devices.txt\n","Router-01\n",files={"devices.txt":"Router-01\n"}),case("missing.txt\n","Файл не найден\n",files={})])
+    [case("devices.txt\n","Router-01\n",files={"devices.txt":"Router-01\n"}),case("missing.txt\n","Файл не найден\n",files={}),
+     case("empty.txt\n","",files={"empty.txt":""})])
 add(L,"3.9.2","Проверка наличия файла",file_note+"\nИмя файла вводится. Можно использовать os.path.exists() или pathlib.Path(...).exists(): они работают только с учебными файлами. Покажите проверку до чтения и понятное сообщение.",
-    [case("devices.txt\n",files={"devices.txt":"Router-01\n"})],kind="python_review")
+    [case("devices.txt\n","Файл найден\nRouter-01\n",files={"devices.txt":"Router-01\n"})],kind="python_review")
+error_lines="".join(line+"\n" for line in long_lines if " ERROR " in line)
+log_summary=f"Количество ERROR: {len(error_lines.splitlines())}\nКоличество WARNING: {sum(' WARNING ' in line for line in long_lines)}\n"
 add(L,"3.10","Индивидуальный анализ журнала",file_note+"\nВ учебной среде подготовлен networkLogs.log из 50 строк исходного документа. Прочитайте его, выведите ошибки, посчитайте ERROR/WARNING и сформируйте report.txt. Добавьте обработку FileNotFoundError, PermissionError и ошибок записи. Отчёт и структуру обработки проверяет преподаватель.",
-    [case(files={"networkLogs.log":LONG_LOG})],kind="python_review")
+    [case(stdout=error_lines+log_summary,files={"networkLogs.log":LONG_LOG},
+          expected_files={"report.txt":"ОШИБКИ СЕТЕВОГО ОБОРУДОВАНИЯ\n"+error_lines+log_summary})],kind="python_review")
 
 assert [len(l["exercises"]) for l in catalog["labs"]]==[12,23,24,13]
 for key,source in DATA.items():
@@ -303,4 +335,4 @@ for lid,lab in enumerate(catalog["labs"],1):
 documents=ROOT/"frontend/public/practice"
 documents.mkdir(parents=True,exist_ok=True)
 for key,filename,_ in SPECS: shutil.copyfile(ROOT/"practice"/filename,documents/f"lr-{key}.docx")
-print("Built 4 labs / 72 exercises:",{kind:sum(e["kind"]==kind for l in catalog["labs"] for e in l["exercises"]) for kind in ["python","python_review","written"]})
+print("Built 4 labs / 72 exercises:",{kind:sum(e["kind"]==kind for l in catalog["labs"] for e in l["exercises"]) for kind in ["python","python_review","written","image"]})

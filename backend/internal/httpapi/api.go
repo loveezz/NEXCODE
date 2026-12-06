@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -19,26 +20,42 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+	"sort"
 )
 
 type userKey struct{}
+type sessionKey struct{}
+
+const (
+	maxCodeBytes         = 64 << 10
+	maxStdinBytes        = 32 << 10
+	maxSubmissionStorage = 256 << 20
+)
+
 type bucket struct {
 	Count int
 	Until time.Time
 }
 type API struct {
-	Store          *store.Store
-	Auth           *auth.Service
-	Queue          *engine.Queue
-	AppURL         string
-	mu             sync.Mutex
-	submitMu       sync.Mutex
-	limits         map[string]bucket
-	trustedProxies []*net.IPNet
+	Store            *store.Store
+	Auth             *auth.Service
+	Queue            *engine.Queue
+	Similarity       bool
+	codeReviewPython string
+	codeReviewSlot   chan struct{}
+	AppURL           string
+	mu               sync.Mutex
+	submitMu         sync.Mutex
+	imageSlots       chan struct{}
+	limits           map[string]bucket
+	trustedProxies   []*net.IPNet
 }
 
-func New(s *store.Store, a *auth.Service, q *engine.Queue, url string) http.Handler {
-	api := &API{Store: s, Auth: a, Queue: q, AppURL: strings.TrimRight(url, "/"), limits: map[string]bucket{}}
+func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarity bool, python string) http.Handler {
+	api := &API{Store: s, Auth: a, Queue: q, Similarity: similarity, AppURL: strings.TrimRight(url, "/"), limits: map[string]bucket{}, codeReviewPython: python, codeReviewSlot: make(chan struct{}, 1), imageSlots: make(chan struct{}, 2)}
 	for _, value := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -51,25 +68,35 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string) http.Hand
 	}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { write(w, 200, map[string]any{"status": "ok"}) })
-	m.HandleFunc("GET /api/auth/options", api.loginOptions)
 	m.HandleFunc("POST /api/auth/login", api.studentLogin)
 	m.HandleFunc("POST /api/auth/staff/login", api.staffLogin)
 	m.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		a.Logout(w, r)
+		if err := a.Logout(w, r); err != nil {
+			fail(w, 503, "Не удалось завершить сессию. Повторите попытку")
+			return
+		}
 		write(w, 200, map[string]bool{"ok": true})
 	})
 
 	m.HandleFunc("GET /api/auth/me", api.guard("student", func(w http.ResponseWriter, r *http.Request) { write(w, 200, user(r)) }))
+	m.HandleFunc("PUT /api/auth/password", api.guard("student", api.changePassword))
+	m.HandleFunc("POST /api/labs/{id}/clock", api.guard("student", api.labClock))
 	m.HandleFunc("GET /api/catalog", api.guard("student", api.catalog))
 	m.HandleFunc("GET /api/exercises/{id}", api.guard("student", api.exercise))
 	m.HandleFunc("GET /api/exercises/{id}/draft", api.guard("student", api.getDraft))
 	m.HandleFunc("PUT /api/exercises/{id}/draft", api.guard("student", api.putDraft))
+	m.HandleFunc("POST /api/exercises/{id}/run", api.guard("student", api.run))
+	m.HandleFunc("GET /api/exercises/{id}/review", api.guard("student", api.exerciseReview))
 	m.HandleFunc("POST /api/exercises/{id}/submit", api.guard("student", api.submit))
 	m.HandleFunc("GET /api/submissions", api.guard("student", api.submissions))
 	m.HandleFunc("GET /api/submissions/{id}", api.guard("student", api.submission))
+	m.HandleFunc("GET /api/submissions/{id}/image", api.guard("student", api.submissionImage))
 	m.HandleFunc("GET /api/teacher/students", api.guard("teacher", api.students))
 	m.HandleFunc("GET /api/teacher/export", api.guard("teacher", api.export))
 	m.HandleFunc("PATCH /api/teacher/submissions/{id}/review", api.guard("teacher", api.reviewSubmission))
+	m.HandleFunc("GET /api/teacher/submissions/{id}/code-review", api.guard("teacher", api.codeReview))
+	m.HandleFunc("GET /api/teacher/submissions/{id}/editor-activity", api.guard("teacher", api.editorActivity))
+	m.HandleFunc("GET /api/teacher/submissions/{id}/similarity", api.guard("teacher", api.similarity))
 	m.HandleFunc("GET /api/teacher/catalog", api.guard("teacher", api.fullCatalog))
 	m.HandleFunc("POST /api/teacher/labs", api.guard("teacher", api.saveLab))
 	m.HandleFunc("PUT /api/teacher/labs/{id}", api.guard("teacher", api.saveLab))
@@ -80,10 +107,12 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string) http.Hand
 	m.HandleFunc("POST /api/teacher/import", api.guard("teacher", api.importCatalog))
 	m.HandleFunc("GET /api/admin/users", api.guard("admin", api.users))
 	m.HandleFunc("PATCH /api/admin/users/{id}", api.guard("admin", api.updateUser))
+	m.HandleFunc("PUT /api/admin/students/{id}/group", api.guard("admin", api.moveStudent))
+	m.HandleFunc("POST /api/admin/students/{id}/reset-password", api.guard("admin", api.resetPassword))
 	m.HandleFunc("GET /api/teacher/identity", api.guard("teacher", api.identitySettings))
 	m.HandleFunc("PUT /api/teacher/identity", api.guard("teacher", api.saveIdentitySettings))
 	m.HandleFunc("POST /api/teacher/groups", api.guard("teacher", api.saveGroup))
-	m.HandleFunc("PUT /api/teacher/groups/{id}", api.guard("teacher", api.saveGroup))
+	m.HandleFunc("PUT /api/teacher/groups/{id}", api.guard("admin", api.saveGroup))
 	m.HandleFunc("GET /api/teacher/groups/{id}/invites", api.guard("teacher", api.invites))
 	m.HandleFunc("POST /api/teacher/groups/{id}/invites", api.guard("teacher", api.importInvites))
 	m.HandleFunc("DELETE /api/teacher/groups/{id}/sessions", api.guard("teacher", api.clearGroupSessions))
@@ -117,6 +146,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func user(r *http.Request) store.User { return r.Context().Value(userKey{}).(store.User) }
+func session(r *http.Request) string  { return r.Context().Value(sessionKey{}).(string) }
 func id(r *http.Request) int64        { v, _ := strconv.ParseInt(r.PathValue("id"), 10, 64); return v }
 func roleLevel(v string) int {
 	switch v {
@@ -141,7 +171,14 @@ func (a *API) guard(role string, h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		a.Auth.Refresh(w, sessionID)
-		h(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+		if u.Role == "student" {
+			if err := a.Store.TouchSession(r.Context(), sessionID); err != nil {
+				fail(w, 503, "Не удалось обновить сессию")
+				return
+			}
+		}
+		ctx := context.WithValue(r.Context(), sessionKey{}, sessionID)
+		h(w, r.WithContext(context.WithValue(ctx, userKey{}, u)))
 	}
 }
 func (a *API) allow(key string, max int, period time.Duration) bool {
@@ -210,7 +247,7 @@ func (a *API) middleware(next http.Handler) http.Handler {
 	})
 }
 func (a *API) catalog(w http.ResponseWriter, r *http.Request) {
-	labs, err := a.Store.Labs()
+	labs, err := a.Store.LabsFor(user(r).ID)
 	if err != nil {
 		fail(w, 500, "Ошибка чтения каталога")
 		return
@@ -226,7 +263,11 @@ func (a *API) catalog(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"labs": labs, "exercises": es})
 }
 func (a *API) fullCatalog(w http.ResponseWriter, r *http.Request) {
-	labs, _ := a.Store.Labs()
+	labs, err := a.Store.Labs()
+	if err != nil {
+		fail(w, 500, "Ошибка чтения каталога")
+		return
+	}
 	es, err := a.Store.Exercises(user(r).ID)
 	if err != nil {
 		fail(w, 500, "Ошибка чтения каталога")
@@ -235,7 +276,7 @@ func (a *API) fullCatalog(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"labs": labs, "exercises": es})
 }
 func (a *API) exercise(w http.ResponseWriter, r *http.Request) {
-	e, err := a.Store.Exercise(id(r))
+	e, err := a.Store.ExerciseFor(id(r), user(r).ID)
 	if err != nil {
 		fail(w, 404, "Упражнение не найдено")
 		return
@@ -249,102 +290,96 @@ func (a *API) exercise(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"exercise": e, "example": example})
 }
 func (a *API) getDraft(w http.ResponseWriter, r *http.Request) {
+	uid := user(r).ID
 	var code, updated string
-	err := a.Store.DB.QueryRow(`SELECT code,updated_at FROM drafts WHERE user_id=? AND exercise_id=?`, user(r).ID, id(r)).Scan(&code, &updated)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var exists bool
+	err := a.Store.DB.QueryRowContext(r.Context(), `SELECT COALESCE(d.code,''),COALESCE(d.updated_at,''),d.user_id IS NOT NULL
+		FROM exercises e JOIN labs l ON l.id=e.lab_id LEFT JOIN drafts d ON d.exercise_id=e.id AND d.user_id=?
+		WHERE e.id=? AND l.archived=0 AND e.archived=0 AND `+store.GroupAccess, uid, id(r), uid).
+		Scan(&code, &updated, &exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Упражнение не найдено")
+		return
+	}
+	if err != nil {
 		fail(w, 500, "Не удалось загрузить черновик")
 		return
 	}
-	write(w, 200, map[string]any{"code": code, "exists": err == nil, "updated_at": updated})
+	write(w, 200, map[string]any{"code": code, "exists": exists, "updated_at": updated})
 }
 func (a *API) putDraft(w http.ResponseWriter, r *http.Request) {
 	var v struct {
-		Code string `json:"code"`
+		Code *string `json:"code"`
 	}
 	if !decode(w, r, &v) {
 		return
 	}
-	if len(v.Code) > 65536 {
+	if v.Code == nil {
+		fail(w, 400, "Передайте текст черновика в поле code")
+		return
+	}
+	if len(*v.Code) > maxCodeBytes {
 		fail(w, 400, "Код превышает 64 КБ")
 		return
 	}
-	if _, err := a.Store.Exercise(id(r)); err != nil {
-		fail(w, 404, "Упражнение не найдено")
-		return
-	}
 	now := store.Now()
-	_, err := a.Store.DB.Exec(`INSERT INTO drafts(user_id,exercise_id,code,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,exercise_id) DO UPDATE SET code=excluded.code,updated_at=excluded.updated_at`, user(r).ID, id(r), v.Code, now)
+	uid := user(r).ID
+	res, err := a.Store.DB.ExecContext(r.Context(), `INSERT INTO drafts(user_id,exercise_id,code,updated_at)
+		SELECT ?,e.id,?,? FROM exercises e JOIN labs l ON l.id=e.lab_id
+		WHERE e.id=? AND l.archived=0 AND e.archived=0 AND `+store.GroupAccess+`
+		ON CONFLICT(user_id,exercise_id) DO UPDATE SET code=excluded.code,updated_at=excluded.updated_at`,
+		uid, *v.Code, now, id(r), uid)
 	if err != nil {
 		fail(w, 500, "Не удалось сохранить черновик")
 		return
 	}
-	write(w, 200, map[string]string{"updated_at": now})
-}
-func (a *API) submit(w http.ResponseWriter, r *http.Request) {
-	a.submitMu.Lock()
-	defer a.submitMu.Unlock()
-	uid := user(r).ID
-	if !a.allow(fmt.Sprintf("run:%d", uid), 15, time.Minute) {
-		w.Header().Set("Retry-After", "60")
-		fail(w, 429, "Лимит: 15 запусков в минуту")
-		return
-	}
-	var v struct {
-		Code  string `json:"code"`
-		Mode  string `json:"mode"`
-		Stdin string `json:"stdin"`
-	}
-	if !decode(w, r, &v) {
-		return
-	}
-	if len(v.Code) == 0 || len(v.Code) > 65536 || len(v.Stdin) > 32768 || (v.Mode != "run" && v.Mode != "check") {
-		fail(w, 400, "Укажите код до 64 КБ и режим run или check")
-		return
-	}
-	e, err := a.Store.Exercise(id(r))
-	if err != nil {
+	if changed, _ := res.RowsAffected(); changed == 0 {
 		fail(w, 404, "Упражнение не найдено")
 		return
 	}
-	if e.Kind == "written" && v.Mode == "run" {
-		fail(w, 400, "Письменный ответ нужно сдать преподавателю")
-		return
-	}
-	if e.Kind != "python" && v.Mode == "check" {
-		report := `{"review":"pending","feedback":"Работа отправлена преподавателю. Автоматическая оценка не выставляется."}`
-		res, err := a.Store.DB.Exec(`INSERT INTO submissions(user_id,exercise_id,code,mode,status,report) VALUES(?,?,?,'check','review',?)`, uid, e.ID, v.Code, report)
-		if err != nil {
-			fail(w, 500, "Не удалось сохранить работу")
-			return
-		}
-		sid, _ := res.LastInsertId()
-		write(w, 202, map[string]any{"id": sid, "status": "review"})
-		return
-	}
-	var pending int
-	a.Store.DB.QueryRow(`SELECT COUNT(*) FROM submissions WHERE user_id=? AND status IN ('queued','running')`, uid).Scan(&pending)
-	if pending >= 2 {
-		fail(w, 429, "Дождитесь завершения предыдущих запусков")
-		return
-	}
-	res, err := a.Store.DB.Exec(`INSERT INTO submissions(user_id,exercise_id,code,mode,status) VALUES(?,?,?,?,'queued')`, uid, e.ID, v.Code, v.Mode)
-	if err != nil {
-		fail(w, 500, "Ошибка сохранения отправки")
-		return
-	}
-	sid, _ := res.LastInsertId()
-	if !a.Queue.Submit(engine.Job{ID: sid, Exercise: e, Code: v.Code, Mode: v.Mode, Stdin: v.Stdin}) {
-		a.Store.DB.Exec(`UPDATE submissions SET status='error',report='{"error":"Очередь заполнена"}' WHERE id=?`, sid)
-		fail(w, 503, "Очередь заполнена. Повторите позже")
-		return
-	}
-	write(w, 202, map[string]any{"id": sid, "status": "queued"})
+	write(w, 200, map[string]string{"updated_at": now})
 }
 func (a *API) submissions(w http.ResponseWriter, r *http.Request) {
-	exercise, _ := strconv.ParseInt(r.URL.Query().Get("exercise_id"), 10, 64)
+	params := r.URL.Query()
+	parsePositive := func(name string) (int64, bool) {
+		value := params.Get(name)
+		if value == "" {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		return n, err == nil && n > 0
+	}
+	exercise, ok := parsePositive("exercise_id")
+	if !ok {
+		fail(w, 400, "Некорректное упражнение")
+		return
+	}
+	before, ok := parsePositive("before")
+	if !ok {
+		fail(w, 400, "Некорректная страница")
+		return
+	}
+	student, ok := parsePositive("student_id")
+	if !ok {
+		fail(w, 400, "Некорректный студент")
+		return
+	}
+	limit := 50
+	if raw := params.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 100 {
+			fail(w, 400, "Лимит страницы: от 1 до 100")
+			return
+		}
+		limit = parsed
+	}
 	u := user(r)
-	all := roleLevel(u.Role) >= 2 && r.URL.Query().Get("all") == "1"
-	out, err := a.Store.Submissions(u.ID, exercise, all)
+	all := roleLevel(u.Role) >= 2 && params.Get("all") == "1"
+	if student > 0 && !all {
+		fail(w, 403, "Недостаточно прав")
+		return
+	}
+	out, err := a.Store.Submissions(u.ID, exercise, all, student, before, limit)
 	if err != nil {
 		fail(w, 500, "Ошибка чтения истории")
 		return
@@ -354,13 +389,18 @@ func (a *API) submissions(w http.ResponseWriter, r *http.Request) {
 func (a *API) submission(w http.ResponseWriter, r *http.Request) {
 	var s store.Submission
 	var report string
-	err := a.Store.DB.QueryRow(`SELECT s.id,s.user_id,s.exercise_id,s.code,s.mode,s.status,s.report,s.created_at,e.title FROM submissions s JOIN exercises e ON e.id=s.exercise_id WHERE s.id=?`, id(r)).Scan(&s.ID, &s.UserID, &s.ExerciseID, &s.Code, &s.Mode, &s.Status, &report, &s.Created, &s.Title)
-	if err != nil {
+	u := user(r)
+	err := a.Store.DB.QueryRowContext(r.Context(), `SELECT s.id,s.user_id,s.exercise_id,s.code,s.mode,s.status,s.report,s.created_at,e.title,
+		EXISTS(SELECT 1 FROM submission_images WHERE submission_id=s.id)
+		FROM submissions s JOIN exercises e ON e.id=s.exercise_id JOIN labs l ON l.id=e.lab_id
+		WHERE s.id=? AND (s.user_id=? OR (? AND s.private_run=0)) AND `+store.GroupAccess,
+		id(r), u.ID, roleLevel(u.Role) >= 2, u.ID).Scan(&s.ID, &s.UserID, &s.ExerciseID, &s.Code, &s.Mode, &s.Status, &report, &s.Created, &s.Title, &s.HasImage)
+	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 404, "Отправка не найдена")
 		return
 	}
-	if s.UserID != user(r).ID && roleLevel(user(r).Role) < 2 {
-		fail(w, 403, "Недостаточно прав")
+	if err != nil {
+		fail(w, 500, "Не удалось прочитать отправку")
 		return
 	}
 	s.Report = json.RawMessage(report)
@@ -374,20 +414,46 @@ func (a *API) users(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, out)
 }
-func (a *API) userList(studentsOnly bool) ([]store.User, error) { return a.Store.Users(studentsOnly) }
+func (a *API) userList(studentsOnly bool) ([]store.User, error) {
+	users, err := a.Store.Users(studentsOnly)
+	if err == nil && studentsOnly {
+		russian := collate.New(language.Russian, collate.IgnoreCase)
+		sort.SliceStable(users, func(i, j int) bool {
+			return russian.CompareString(users[i].FullName, users[j].FullName) < 0
+		})
+	}
+	return users, err
+}
 func (a *API) students(w http.ResponseWriter, r *http.Request) {
 	us, err := a.userList(true)
 	if err != nil {
 		fail(w, 500, "Ошибка чтения студентов")
 		return
 	}
-	out := []any{}
-	for _, u := range us {
-		es, er := a.Store.Exercises(u.ID)
-		if er != nil {
-			fail(w, 500, "Ошибка чтения прогресса")
+	byUser, err := a.Store.StudentProgress()
+	if err != nil {
+		fail(w, 500, "Ошибка чтения прогресса")
+		return
+	}
+	times, online, err := a.Store.StudentActivity()
+	if err != nil {
+		fail(w, 500, "Ошибка чтения активности")
+		return
+	}
+	group := r.URL.Query().Get("group")
+	if group != "" {
+		group, err = store.NormalizeIdentity(group, 20)
+		if err != nil {
+			fail(w, 400, "Некорректная учебная группа")
 			return
 		}
+	}
+	out := []any{}
+	for _, u := range us {
+		if group != "" && group != u.GroupName {
+			continue
+		}
+		es := byUser[u.ID]
 		progress := []map[string]any{}
 		solved := 0
 		for _, e := range es {
@@ -396,7 +462,11 @@ func (a *API) students(w http.ResponseWriter, r *http.Request) {
 				solved++
 			}
 		}
-		out = append(out, map[string]any{"user": u, "solved": solved, "total": len(es), "progress": progress})
+		labTimes := times[u.ID]
+		if labTimes == nil {
+			labTimes = []store.LabTime{}
+		}
+		out = append(out, map[string]any{"user": u, "solved": solved, "total": len(es), "progress": progress, "online": online[u.ID] && !u.Blocked, "lab_times": labTimes})
 	}
 	write(w, 200, out)
 }
@@ -412,18 +482,32 @@ func (a *API) export(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "Ошибка экспорта")
 		return
 	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=nexcode-progress.csv")
-	w.Write([]byte{0xEF, 0xBB, 0xBF})
-	c := csv.NewWriter(w)
-	c.Write([]string{"student_id", "full_name", "group_name", "lab_id", "exercise_id", "exercise", "status"})
+	var output bytes.Buffer
+	output.Write([]byte{0xEF, 0xBB, 0xBF})
+	c := csv.NewWriter(&output)
+	if err = c.Write([]string{"student_id", "full_name", "group_name", "lab_id", "exercise_id", "exercise", "status"}); err != nil {
+		return
+	}
+	byUser, err := a.Store.StudentProgress()
+	if err != nil {
+		return
+	}
 	for _, u := range us {
-		es, _ := a.Store.Exercises(u.ID)
+		es := byUser[u.ID]
 		for _, e := range es {
-			c.Write([]string{fmt.Sprint(u.ID), csvSafe(u.FullName), csvSafe(u.GroupName), fmt.Sprint(e.LabID), fmt.Sprint(e.ID), csvSafe(e.Title), e.Status})
+			if err = c.Write([]string{fmt.Sprint(u.ID), csvSafe(u.FullName), csvSafe(u.GroupName), fmt.Sprint(e.LabID), fmt.Sprint(e.ID), csvSafe(e.Title), e.Status}); err != nil {
+				return
+			}
 		}
 	}
 	c.Flush()
+	if err = c.Error(); err != nil {
+		fail(w, 500, "Ошибка экспорта")
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=nexcode-progress.csv")
+	w.Write(output.Bytes())
 }
 func validateLab(l store.Lab) error {
 	if len(strings.TrimSpace(l.Title)) < 2 || len(l.Title) > 200 || len(l.Description) > 10000 {
@@ -432,7 +516,7 @@ func validateLab(l store.Lab) error {
 	return nil
 }
 func validateExercise(e *store.Exercise) error {
-	if len(strings.TrimSpace(e.Title)) < 2 || len(e.Title) > 200 || len(e.Statement) == 0 || len(e.Statement) > 50000 || len(e.Template) > 65536 {
+	if len(strings.TrimSpace(e.Title)) < 2 || len(e.Title) > 200 || len(e.Statement) == 0 || len(e.Statement) > 50000 || len(e.Template) > maxCodeBytes {
 		return errors.New("Проверьте название, условие и шаблон")
 	}
 	if e.TimeoutMS == 0 {
@@ -450,10 +534,10 @@ func validateExercise(e *store.Exercise) error {
 	if e.Kind == "" {
 		e.Kind = "python"
 	}
-	if e.Kind != "python" && e.Kind != "written" && e.Kind != "python_review" {
+	if e.Kind != "python" && e.Kind != "written" && e.Kind != "python_review" && e.Kind != "image" {
 		return errors.New("Неизвестный формат задания")
 	}
-	if e.Kind == "written" {
+	if e.Kind == "written" || e.Kind == "image" {
 		return nil
 	}
 	_, err := engine.ParseTests(e.Tests)
@@ -472,7 +556,7 @@ func (a *API) saveLab(w http.ResponseWriter, r *http.Request) {
 	lid := id(r)
 	if lid > 0 {
 		var res sql.Result
-		res, err = a.Store.DB.Exec(`UPDATE labs SET title=?,description=?,position=?,source='custom' WHERE id=?`, l.Title, l.Description, l.Position, lid)
+		res, err = a.Store.DB.Exec(`UPDATE labs SET title=?,description=?,position=?,source='custom',group_id=? WHERE id=?`, l.Title, l.Description, l.Position, l.GroupID, lid)
 		if err == nil {
 			n, _ := res.RowsAffected()
 			if n == 0 {
@@ -482,13 +566,13 @@ func (a *API) saveLab(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var res sql.Result
-		res, err = a.Store.DB.Exec(`INSERT INTO labs(title,description,position,source) VALUES(?,?,?,'custom')`, l.Title, l.Description, l.Position)
+		res, err = a.Store.DB.Exec(`INSERT INTO labs(title,description,position,source,group_id) VALUES(?,?,?,'custom',?)`, l.Title, l.Description, l.Position, l.GroupID)
 		if err == nil {
 			lid, _ = res.LastInsertId()
 		}
 	}
 	if err != nil {
-		fail(w, 500, "Ошибка сохранения лабораторной")
+		fail(w, 400, "Не удалось сохранить лабораторную. Проверьте учебную группу.")
 		return
 	}
 	write(w, 200, map[string]int64{"id": lid})
@@ -590,7 +674,7 @@ func (a *API) importCatalog(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	count := 0
 	for _, l := range data.Labs {
-		res, er := tx.Exec(`INSERT INTO labs(title,description,position,source) VALUES(?,?,?,'custom')`, l.Title, l.Description, l.Position)
+		res, er := tx.Exec(`INSERT INTO labs(title,description,position,source,group_id) VALUES(?,?,?,'custom',?)`, l.Title, l.Description, l.Position, l.GroupID)
 		if er != nil {
 			fail(w, 500, "Ошибка импорта лабораторной")
 			return

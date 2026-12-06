@@ -5,6 +5,21 @@ import shutil
 import subprocess
 import unittest
 
+from bootstrap import VirtualFiles
+
+
+class VirtualFilesUnitTests(unittest.TestCase):
+    def test_parallel_writers_are_rejected_without_losing_data(self):
+        files = VirtualFiles({}, [])
+        first = files.open("report.txt", "w")
+        first.write("one")
+        with self.assertRaisesRegex(OSError, "уже открыт"):
+            files.open("report.txt", "a")
+        first.close()
+        with files.open("report.txt", "a") as second:
+            second.write(" two")
+        self.assertEqual(files.files["report.txt"], "one two")
+
 
 @unittest.skipUnless(shutil.which("docker"), "Docker is required")
 class SandboxTests(unittest.TestCase):

@@ -12,63 +12,44 @@ import (
 	"time"
 )
 
-func (a *API) loginOptions(w http.ResponseWriter, r *http.Request) {
-	groups, err := a.Store.Groups()
-	if err != nil {
-		fail(w, 500, "Ошибка чтения групп")
-		return
-	}
-	var mode string
-	if err = a.Store.DB.QueryRow(`SELECT value FROM settings WHERE key='group_mode'`).Scan(&mode); err != nil {
-		fail(w, 500, "Ошибка настроек входа")
-		return
-	}
-	date, err := a.Auth.SemesterEnd()
-	if err != nil {
-		fail(w, 500, "Ошибка срока сессий")
-		return
-	}
-	public := []map[string]any{}
-	for _, g := range groups {
-		public = append(public, map[string]any{"id": g.ID, "name": g.Name, "invite_required": g.InviteRequired})
-	}
-	write(w, 200, map[string]any{"groups": public, "group_mode": mode, "semester_end": date})
-}
 func (a *API) studentLogin(w http.ResponseWriter, r *http.Request) {
-	var v struct {
-		FullName  string `json:"full_name"`
-		GroupName string `json:"group_name"`
-		Code      string `json:"code"`
-	}
 	clientIP := a.clientIP(r)
-	if !a.allow("identity-login:"+clientIP, 10, time.Minute) {
-		a.Auth.Denied("", "", clientIP, "rate_limit", "student")
-		w.Header().Set("Retry-After", "60")
-		fail(w, 429, "Слишком много попыток входа. Повторите через минуту")
+	var v struct {
+		Login    string `json:"login"`
+		Password string `json:"password"`
+	}
+	if !a.allow("student-login-ip:"+clientIP, 60, time.Minute) {
+		studentLoginLimited(w)
 		return
 	}
 	if !decode(w, r, &v) {
-		a.Auth.Denied("", "", clientIP, "invalid_json", "student")
 		return
 	}
-	name, errName := store.NormalizeIdentity(v.FullName, 150)
-	group, errGroup := store.NormalizeIdentity(v.GroupName, 20)
-	if errName != nil || errGroup != nil || len(v.Code) > 64 {
-		a.Auth.Denied(shortText(v.FullName, 150), shortText(v.GroupName, 20), clientIP, "validation", "student")
-		fail(w, 400, "Укажите ФИО (до 150 символов) и группу (до 20 символов)")
+	login := strings.TrimSpace(v.Login)
+	if !store.ValidStudentLogin(login) || v.Password == "" || len(v.Password) > 72 {
+		fail(w, 400, "Введите логин и пароль")
 		return
 	}
-	u, err := a.Auth.StudentLogin(w, name, group, v.Code, clientIP)
+	if !a.allow("student-login:"+strings.ToLower(login), 8, time.Minute) {
+		studentLoginLimited(w)
+		return
+	}
+	u, err := a.Auth.StudentLogin(w, login, v.Password, clientIP)
+	if errors.Is(err, auth.ErrDenied) {
+		a.Auth.StudentDenied(login, clientIP)
+		fail(w, 401, "Не удалось войти. Проверьте логин и пароль.")
+		return
+	}
 	if err != nil {
-		a.Auth.Denied(name, group, clientIP, "denied", "student")
-		if errors.Is(err, auth.ErrDenied) {
-			fail(w, 401, auth.ErrDenied.Error())
-		} else {
-			fail(w, 503, "Вход временно недоступен. Повторите попытку")
-		}
+		fail(w, 503, "Вход временно недоступен. Повторите попытку")
 		return
 	}
 	write(w, 200, u)
+}
+
+func studentLoginLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "60")
+	fail(w, 429, "Слишком много попыток входа. Повторите через минуту")
 }
 func shortText(value string, n int) string {
 	runes := []rune(strings.Join(strings.Fields(value), " "))
@@ -93,12 +74,13 @@ func (a *API) staffLogin(w http.ResponseWriter, r *http.Request) {
 		a.Auth.Denied("", "", clientIP, "invalid_json", "staff")
 		return
 	}
-	if len(v.Login) > 100 || len(v.Password) > 72 {
+	login := strings.TrimSpace(v.Login)
+	if login == "" || strings.ContainsAny(login, " \t\r\n") || len(v.Login) > 100 || v.Password == "" || len(v.Password) > 72 {
 		a.Auth.Denied(shortText(v.Login, 100), "", clientIP, "validation", "staff")
 		fail(w, 401, "Не удалось войти. Проверьте логин и пароль.")
 		return
 	}
-	u, err := a.Auth.StaffLogin(w, v.Login, v.Password, clientIP)
+	u, err := a.Auth.StaffLogin(w, login, v.Password, clientIP)
 	if err != nil {
 		a.Auth.Denied(shortText(v.Login, 100), "", clientIP, "denied", "staff")
 		if errors.Is(err, auth.ErrDenied) {
@@ -116,21 +98,14 @@ func (a *API) identitySettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "Ошибка чтения групп")
 		return
 	}
-	var mode string
-	a.Store.DB.QueryRow(`SELECT value FROM settings WHERE key='group_mode'`).Scan(&mode)
 	date, _ := a.Auth.SemesterEnd()
-	write(w, 200, map[string]any{"groups": groups, "group_mode": mode, "semester_end": date})
+	write(w, 200, map[string]any{"groups": groups, "semester_end": date})
 }
 func (a *API) saveIdentitySettings(w http.ResponseWriter, r *http.Request) {
 	var v struct {
-		GroupMode   string `json:"group_mode"`
 		SemesterEnd string `json:"semester_end"`
 	}
 	if !decode(w, r, &v) {
-		return
-	}
-	if v.GroupMode != "free" && v.GroupMode != "list" {
-		fail(w, 400, "Режим группы: free или list")
 		return
 	}
 	expiry, err := a.Auth.SemesterExpiry(v.SemesterEnd)
@@ -144,9 +119,9 @@ func (a *API) saveIdentitySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`UPDATE settings SET value=? WHERE key='group_mode'`, v.GroupMode)
+	_, err = tx.Exec(`UPDATE settings SET value=? WHERE key='semester_end'`, v.SemesterEnd)
 	if err == nil {
-		_, err = tx.Exec(`UPDATE settings SET value=? WHERE key='semester_end'`, v.SemesterEnd)
+		_, err = tx.Exec(`DELETE FROM sessions WHERE expires<=?`, time.Now().Unix())
 	}
 	if err == nil {
 		_, err = tx.Exec(`UPDATE sessions SET expires=? WHERE kind='student'`, expiry.Unix())
@@ -190,23 +165,11 @@ func (a *API) saveGroup(w http.ResponseWriter, r *http.Request) {
 		gid, _ = res.LastInsertId()
 	} else {
 		var previous string
-		var required bool
-		if err = tx.QueryRow(`SELECT name,invite_required FROM groups WHERE id=?`, gid).Scan(&previous, &required); err != nil {
+		if err = tx.QueryRow(`SELECT name FROM groups WHERE id=?`, gid).Scan(&previous); err != nil {
 			fail(w, 404, "Группа не найдена")
 			return
 		}
-		if !v.InviteRequired {
-			var duplicates int
-			if err = tx.QueryRow(`SELECT COUNT(*) FROM (SELECT full_name FROM users WHERE role='student' AND group_name=? GROUP BY full_name HAVING COUNT(*)>1)`, previous).Scan(&duplicates); err != nil {
-				fail(w, 500, "Ошибка чтения группы")
-				return
-			}
-			if duplicates > 0 {
-				fail(w, 409, "В группе есть полные тёзки. Для них нужно сохранить вход по кодам")
-				return
-			}
-		}
-		if _, err = tx.Exec(`UPDATE groups SET name=?,invite_required=? WHERE id=?`, name, v.InviteRequired, gid); err != nil {
+		if _, err = tx.Exec(`UPDATE groups SET name=? WHERE id=?`, name, gid); err != nil {
 			fail(w, 409, "Группа с таким именем уже существует")
 			return
 		}
@@ -214,13 +177,7 @@ func (a *API) saveGroup(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Не удалось переименовать группу")
 			return
 		}
-		if required != v.InviteRequired {
-			if _, err = tx.Exec(`DELETE FROM sessions WHERE kind='student' AND user_id IN(SELECT id FROM users WHERE group_name=?)`, name); err != nil {
-				fail(w, 500, "Ошибка очистки сессий")
-				return
-			}
-			tx.Exec(`UPDATE users SET session_uuid=NULL WHERE role='student' AND group_name=?`, name)
-		}
+
 	}
 	if err = tx.Commit(); err != nil {
 		fail(w, 500, "Ошибка сохранения группы")
@@ -233,10 +190,11 @@ type invite struct {
 	ID       int64  `json:"id"`
 	FullName string `json:"full_name"`
 	Code     string `json:"code"`
+	Login    string `json:"login,omitempty"`
 }
 
 func (a *API) invites(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.Store.DB.Query(`SELECT id,full_name,code FROM invite_codes WHERE group_id=? ORDER BY full_name,id`, id(r))
+	rows, err := a.Store.DB.Query(`SELECT i.id,i.full_name,i.code,COALESCE(c.login,'') FROM invite_codes i LEFT JOIN users u ON u.invite_code_id=i.id LEFT JOIN student_credentials c ON c.user_id=u.id WHERE i.group_id=? ORDER BY i.full_name,i.id`, id(r))
 	if err != nil {
 		fail(w, 500, "Ошибка чтения списка")
 		return
@@ -245,7 +203,7 @@ func (a *API) invites(w http.ResponseWriter, r *http.Request) {
 	out := []invite{}
 	for rows.Next() {
 		var v invite
-		if err = rows.Scan(&v.ID, &v.FullName, &v.Code); err != nil {
+		if err = rows.Scan(&v.ID, &v.FullName, &v.Code, &v.Login); err != nil {
 			fail(w, 500, "Ошибка чтения списка")
 			return
 		}
@@ -265,6 +223,7 @@ func (a *API) importInvites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seen := map[string]bool{}
+	hashes := make(map[string]string, len(v.Students))
 	for i := range v.Students {
 		row := &v.Students[i]
 		var err error
@@ -275,6 +234,12 @@ func (a *API) importInvites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[row.Code] = true
+		hash, err := store.StudentPasswordHash(row.Code)
+		if err != nil {
+			fail(w, 500, "Не удалось подготовить учётную запись")
+			return
+		}
+		hashes[row.Code] = hash
 	}
 	tx, err := a.Store.DB.Begin()
 	if err != nil {
@@ -302,8 +267,14 @@ func (a *API) importInvites(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "Ошибка импорта")
 			return
 		}
-		if _, err = tx.Exec(`INSERT INTO invite_codes(group_id,code,full_name) VALUES(?,?,?)`, id(r), row.Code, row.FullName); err != nil {
+		res, err := tx.Exec(`INSERT INTO invite_codes(group_id,code,full_name) VALUES(?,?,?)`, id(r), row.Code, row.FullName)
+		if err != nil {
 			fail(w, 409, "Один из кодов уже используется. Измените его")
+			return
+		}
+		iid, err = res.LastInsertId()
+		if err != nil || store.ProvisionRosterStudent(tx, iid, row.FullName, group, row.Code, hashes[row.Code]) != nil {
+			fail(w, 500, "Не удалось создать учётную запись")
 			return
 		}
 	}

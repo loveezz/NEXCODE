@@ -9,6 +9,7 @@ const config: NextConfig = {
   trailingSlash: pages,
   images: { unoptimized: pages },
   poweredByHeader: false,
+  devIndicators: false, // Keep the mobile sidebar controls clear in local development.
   ...(!pages
     ? {
         async rewrites() {

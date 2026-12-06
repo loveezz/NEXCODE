@@ -18,7 +18,7 @@ import type { LoginEvent, LoginOptions, StudentGroup } from "@/lib/types";
 import { useUser } from "./shell";
 import { Button } from "./ui/button";
 import { Empty, ErrorState, Loading } from "./common";
-type Invite = { id?: number; full_name: string; code: string };
+type Invite = { id?: number; full_name: string; code: string; login?: string };
 export default function IdentitySettings() {
   const { data: user } = useUser();
   const allowed = !!user && user.role !== "student";
@@ -30,9 +30,10 @@ export default function IdentitySettings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<
-    StudentGroup | { id: 0; name: string; invite_required: boolean } | null
-  >(null);
+  const [editing, setEditing] = useState<Pick<
+    StudentGroup,
+    "id" | "name"
+  > | null>(null);
   const [roster, setRoster] = useState<StudentGroup | null>(null);
   const [text, setText] = useState("");
   const [filter, setFilter] = useState("");
@@ -63,7 +64,6 @@ export default function IdentitySettings() {
   });
   const refresh = () => {
     client.invalidateQueries({ queryKey: ["identity-settings"] });
-    client.invalidateQueries({ queryKey: ["login-options"] });
     client.invalidateQueries({ queryKey: ["students"] });
   };
   async function perform(action: () => Promise<unknown>, message: string) {
@@ -90,7 +90,6 @@ export default function IdentitySettings() {
         send(
           "/teacher/identity",
           {
-            group_mode: f.get("group_mode"),
             semester_end: f.get("semester_end"),
           },
           "PUT",
@@ -109,7 +108,6 @@ export default function IdentitySettings() {
             `/teacher/groups${editing.id ? `/${editing.id}` : ""}`,
             {
               name: f.get("name"),
-              invite_required: f.get("invite_required") === "on",
             },
             editing.id ? "PUT" : "POST",
           ),
@@ -140,7 +138,7 @@ export default function IdentitySettings() {
       if (
         await perform(
           () => send(`/teacher/groups/${roster.id}/invites`, { students }),
-          "Список кодов загружен.",
+          "Список учащихся импортирован.",
         )
       ) {
         setText("");
@@ -191,7 +189,7 @@ export default function IdentitySettings() {
         <div>
           <div className="eyebrow">УЧЕНИЧЕСКИЙ ВХОД</div>
           <h1>Группы и вход</h1>
-          <p>Срок семестра, индивидуальные коды и история посещений.</p>
+          <p>Срок семестра, учётные записи и история посещений.</p>
         </div>
         <span className="semester">
           <ShieldCheck size={15} />
@@ -244,7 +242,7 @@ export default function IdentitySettings() {
               </div>
             </div>
             <form
-              key={`${settings.data?.semester_end}-${settings.data?.group_mode}`}
+              key={settings.data?.semester_end}
               onSubmit={saveSettings}
               className="identity-form"
             >
@@ -256,16 +254,6 @@ export default function IdentitySettings() {
                   defaultValue={settings.data?.semester_end}
                   required
                 />
-              </label>
-              <label>
-                Поле «Группа»
-                <select
-                  name="group_mode"
-                  defaultValue={settings.data?.group_mode}
-                >
-                  <option value="free">Свободный ввод и подсказки</option>
-                  <option value="list">Выбор из списка преподавателя</option>
-                </select>
               </label>
               <Button type="submit" disabled={busy}>
                 Сохранить настройки
@@ -285,7 +273,7 @@ export default function IdentitySettings() {
               size="sm"
               onClick={() => {
                 setError("");
-                setEditing({ id: 0, name: "", invite_required: false });
+                setEditing({ id: 0, name: "" });
               }}
             >
               <Plus size={14} />
@@ -294,8 +282,7 @@ export default function IdentitySettings() {
           </div>
           {!settings.data?.groups.length ? (
             <Empty title="Добавьте первую группу">
-              Или разрешите свободный ввод — группа появится после входа
-              студента.
+              Затем загрузите список учащихся для создания аккаунтов.
             </Empty>
           ) : (
             <div className="identity-groups">
@@ -311,23 +298,20 @@ export default function IdentitySettings() {
                         {g.members || 0} студентов · {g.codes || 0} кодов
                       </p>
                     </div>
-                    <span
-                      className={`status ${g.invite_required ? "status-passed" : ""}`}
-                    >
-                      {g.invite_required ? "Вход с кодом" : "ФИО + группа"}
-                    </span>
                   </div>
                   <div className="identity-group-actions">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setError("");
-                        setEditing(g);
-                      }}
-                    >
-                      Настроить
-                    </Button>
+                    {user?.role === "admin" && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setError("");
+                          setEditing(g);
+                        }}
+                      >
+                        Переименовать
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -337,7 +321,7 @@ export default function IdentitySettings() {
                         setRoster(g);
                       }}
                     >
-                      Список и коды
+                      Список и логины
                     </Button>
                     <button
                       className="icon-button"
@@ -409,7 +393,7 @@ export default function IdentitySettings() {
                 <tbody>
                   {events.data.events.map((e) => (
                     <tr key={e.id}>
-                      <td className="muted">{date(e.created_at)}</td>
+                      <td className="muted">{date(e.created_at, true)}</td>
                       <td>{e.full_name || "—"}</td>
                       <td>{e.group_name || "—"}</td>
                       <td className="mono muted">{e.ip}</td>
@@ -479,18 +463,6 @@ export default function IdentitySettings() {
                   maxLength={20}
                 />
               </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  name="invite_required"
-                  defaultChecked={editing.invite_required}
-                />
-                Требовать индивидуальный код
-              </label>
-              <p className="identity-hint">
-                При изменении режима текущие сессии группы будут завершены. Для
-                входа по кодам загрузите список студентов.
-              </p>
               {error && (
                 <div className="form-error" role="alert">
                   {error}
@@ -526,7 +498,7 @@ export default function IdentitySettings() {
             <div className="modal-title">
               <div>
                 <small>ГРУППА {roster.name}</small>
-                <h2>Студенты и коды приглашений</h2>
+                <h2>Студенты и логины</h2>
               </div>
               <button
                 className="icon-button"
@@ -617,13 +589,15 @@ export default function IdentitySettings() {
                   <thead>
                     <tr>
                       <th>ФИО</th>
-                      <th>Код</th>
+                      <th>Логин</th>
+                      <th>Код из списка</th>
                     </tr>
                   </thead>
                   <tbody>
                     {invites.data?.map((v) => (
                       <tr key={v.id}>
                         <td>{v.full_name}</td>
+                        <td className="mono">{v.login || "—"}</td>
                         <td className="mono">{v.code}</td>
                       </tr>
                     ))}
@@ -645,7 +619,7 @@ export default function IdentitySettings() {
             <h2>Завершить ученические сессии?</h2>
             <p>
               {clear.group ? `Группа ${clear.group.name}` : "Выбранный студент"}{" "}
-              войдёт заново по ФИО и группе, с кодом при необходимости.
+              войдёт заново со своим логином и паролем.
               Черновики и история сохранятся.
             </p>
             {error && (

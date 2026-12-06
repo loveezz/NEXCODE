@@ -2,7 +2,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   Code2,
@@ -11,76 +11,73 @@ import {
   Loader2,
   Terminal,
 } from "lucide-react";
-import { api, send } from "@/lib/api";
-import type { LoginOptions } from "@/lib/types";
-import { ErrorState, Loading } from "./common";
+import { send } from "@/lib/api";
 import { Button } from "./ui/button";
 import { isPreview } from "@/lib/runtime";
-const normalize = (v: string) =>
-  v.normalize("NFC").trim().replace(/\s+/gu, " ").toUpperCase();
+const encoder = new TextEncoder();
+type Field = "login" | "password";
+type FieldErrors = Partial<Record<Field, string>>;
+
 export default function AuthForm({ staff = false }: { staff?: boolean }) {
   const router = useRouter();
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [show, setShow] = useState(false);
-  const [group, setGroup] = useState("");
-  const options = useQuery({
-    queryKey: ["login-options"],
-    queryFn: () => api<LoginOptions>("/auth/options"),
-    enabled: !staff,
-    staleTime: 0,
-  });
-  const chosen = options.data?.groups.find(
-    (g) => normalize(g.name) === normalize(group),
-  );
-  const requiresCode = !!chosen?.invite_required;
+  function fieldProps(field: Field) {
+    return {
+      "aria-invalid": !!fieldErrors[field],
+      "aria-describedby": fieldErrors[field] ? `${field}-error` : undefined,
+    };
+  }
+
+  function fieldError(field: Field) {
+    return (
+      fieldErrors[field] && (
+        <p id={`${field}-error`} className="auth-field-error" role="alert">
+          {fieldErrors[field]}
+        </p>
+      )
+    );
+  }
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || isPreview) return;
     setError("");
-    const form = new FormData(event.currentTarget);
-    let body: unknown;
-    if (staff) {
-      body = {
-        login: String(form.get("login") || "").trim(),
-        password: String(form.get("password") || ""),
-      };
-    } else {
-      const fullName = normalize(String(form.get("full_name") || ""));
-      const groupName = normalize(group);
-      const code = String(form.get("code") || "")
-        .trim()
-        .toUpperCase();
-      if (
-        !fullName ||
-        Array.from(fullName).length > 150 ||
-        !groupName ||
-        Array.from(groupName).length > 20
-      ) {
-        setError("Укажите ФИО (до 150 символов) и группу (до 20 символов).");
-        return;
-      }
-      if (requiresCode && !/^[A-Z0-9]{4,8}$/.test(code)) {
-        setError(
-          "Введите код из 4–8 латинских букв или цифр, выданный преподавателем.",
-        );
-        return;
-      }
-      body = {
-        full_name: fullName,
-        group_name: groupName,
-        ...(requiresCode ? { code } : {}),
-      };
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const errors: FieldErrors = {};
+    const login = String(form.get("login") || "").trim();
+    const password = String(form.get("password") || "");
+    const loginLimit = staff ? 100 : 72;
+    if (!login) errors.login = "Введите логин.";
+    else if (/[\p{White_Space}\p{Cc}]/u.test(login))
+      errors.login = "Проверьте, что в логине нет пробелов.";
+    else if (encoder.encode(login).byteLength > loginLimit)
+      errors.login = `Логин должен занимать до ${loginLimit} байт.`;
+    if (!password) errors.password = "Введите пароль.";
+    else if (encoder.encode(password).byteLength > 72)
+      errors.password = "Пароль должен занимать до 72 байт.";
+    setFieldErrors(errors);
+    const invalid = Object.entries(errors).find(([, message]) => message);
+    if (invalid) {
+      const field = formElement.elements.namedItem(invalid[0]);
+      if (field instanceof HTMLElement) field.focus();
+      return;
     }
     setBusy(true);
     try {
-      await send(staff ? "/auth/staff/login" : "/auth/login", body);
+      await send(staff ? "/auth/staff/login" : "/auth/login", {
+        login,
+        password,
+      });
       client.clear();
       router.replace("/");
       router.refresh();
     } catch (e) {
       setError((e as Error).message);
-      if (!staff) options.refetch();
     } finally {
       setBusy(false);
     }
@@ -128,144 +125,71 @@ export default function AuthForm({ staff = false }: { staff?: boolean }) {
           <p>
             {staff
               ? "Вход для преподавателя и администратора. Учётную запись настраивает администратор."
-              : "Укажите ФИО и группу. Ваши решения и прогресс будут доступны с любого компьютера."}
+              : "Введите свой логин и пароль. Если вы входите впервые, начальный пароль совпадает с логином."}
           </p>
-          {!staff && options.isPending ? (
-            <Loading text="Загружаем группы…" />
-          ) : !staff && options.error ? (
-            <ErrorState error={options.error} retry={() => options.refetch()} />
-          ) : (
-            <form onSubmit={submit}>
-              {staff ? (
-                <>
-                  <label>
-                    Логин
-                    <input
-                      name="login"
-                      autoComplete="username"
-                      required
-                      maxLength={100}
-                      placeholder="Логин сотрудника"
-                    />
-                  </label>
-                  <label>
-                    Пароль
-                    <div className="password-field">
-                      <input
-                        name="password"
-                        aria-label="Пароль"
-                        type={show ? "text" : "password"}
-                        autoComplete="current-password"
-                        required
-                        maxLength={72}
-                        placeholder="Введите пароль"
-                      />
-                      <button
-                        type="button"
-                        aria-label={show ? "Скрыть пароль" : "Показать пароль"}
-                        onClick={() => setShow(!show)}
-                      >
-                        {show ? <EyeOff size={17} /> : <Eye size={17} />}
-                      </button>
-                    </div>
-                  </label>
-                </>
-              ) : (
-                <>
-                  <label>
-                    ФИО
-                    <input
-                      name="full_name"
-                      autoComplete="name"
-                      required
-                      maxLength={150}
-                      placeholder="Иванов Иван Иванович"
-                    />
-                  </label>
-                  <label>
-                    Группа
-                    {options.data?.group_mode === "list" ? (
-                      <select
-                        name="group_name"
-                        required
-                        value={group}
-                        onChange={(e) => setGroup(e.target.value)}
-                      >
-                        <option value="" disabled>
-                          Выберите группу
-                        </option>
-                        {options.data.groups.map((g) => (
-                          <option key={g.id} value={g.name}>
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        name="group_name"
-                        autoComplete="organization"
-                        list="nexcode-groups"
-                        required
-                        maxLength={20}
-                        value={group}
-                        onChange={(e) => setGroup(e.target.value)}
-                        placeholder="Например, ПИ-21"
-                      />
-                    )}
-                  </label>
-                  <datalist id="nexcode-groups">
-                    {options.data?.groups.map((g) => (
-                      <option key={g.id} value={g.name} />
-                    ))}
-                  </datalist>
-                  {requiresCode && (
-                    <label>
-                      Код приглашения
-                      <input
-                        name="code"
-                        aria-label="Код приглашения"
-                        aria-describedby="invite-hint"
-                        autoComplete="off"
-                        required
-                        minLength={4}
-                        maxLength={8}
-                        pattern="[A-Za-z0-9]{4,8}"
-                        placeholder="Код от преподавателя"
-                      />
-                      <small id="invite-hint">
-                        Для этой группы включён вход по индивидуальным кодам.
-                      </small>
-                    </label>
-                  )}
-                  {options.data?.group_mode === "list" &&
-                    options.data.groups.length === 0 && (
-                      <p className="form-error">
-                        Преподаватель ещё не добавил группы. Обратитесь к нему
-                        перед входом.
-                      </p>
-                    )}
-                </>
-              )}
-              {error && (
-                <div className="form-error" role="alert">
-                  {error}
-                </div>
-              )}
-              <Button
-                type="submit"
-                disabled={
-                  isPreview ||
-                  busy ||
-                  (!staff &&
-                    options.data?.group_mode === "list" &&
-                    options.data.groups.length === 0)
-                }
-              >
-                {busy && <Loader2 size={17} className="spin" />}Войти
-                <ArrowRight size={17} />
-              </Button>
-            </form>
-          )}
+          <form
+            noValidate
+            onSubmit={submit}
+            onChange={(event) => {
+              const control: EventTarget = event.target;
+              if (
+                !(
+                  control instanceof HTMLInputElement ||
+                  control instanceof HTMLSelectElement
+                )
+              )
+                return;
+              const field = control.name;
+              setFieldErrors((values) => ({
+                ...values,
+                [field]: undefined,
+              }));
+              setError("");
+            }}
+          >
+            <label>
+              Логин
+              <input
+                name="login"
+                {...fieldProps("login")}
+                autoComplete="username"
+                required
+                placeholder={staff ? "Логин сотрудника" : "Логин студента"}
+              />
+            </label>
+            {fieldError("login")}
+            <label>
+              Пароль
+              <div className="password-field">
+                <input
+                  name="password"
+                  {...fieldProps("password")}
+                  aria-label="Пароль"
+                  type={show ? "text" : "password"}
+                  autoComplete="current-password"
+                  required
+                  placeholder="Введите пароль"
+                />
+                <button
+                  type="button"
+                  aria-label={show ? "Скрыть пароль" : "Показать пароль"}
+                  onClick={() => setShow(!show)}
+                >
+                  {show ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </label>
+            {fieldError("password")}
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+            <Button type="submit" disabled={isPreview || busy}>
+              {busy && <Loader2 size={17} className="spin" />}Войти
+              <ArrowRight size={17} />
+            </Button>
+          </form>
           {isPreview && (
             <div className="preview-login">
               <p>

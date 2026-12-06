@@ -1,37 +1,10 @@
 # Архитектура
 
-```mermaid
-flowchart LR
-  Browser[Браузер] --> Gateway[Входной nginx / IP]
-  Gateway --> Next[Next.js / Monaco]
-  Gateway --> API[Go HTTP / UUID-сессии]
-  Next --> API
-  API --> DB[(SQLite / WAL)]
-  API --> Logs[slog / logs/nexcode.log]
-  API --> Queue[Go workers / очередь]
-  Queue --> Balance[Внутренний nginx]
-  Balance --> Runner[Go runner / Docker CLI]
-  Runner --> Sandbox[Контейнер без сети]
-```
+Входной Nginx или Caddy направляет браузерные страницы в Next.js, а запросы API в Go. Backend использует SQLite в режиме WAL и передаёт запуски Python через очередь в Go runner. Runner запускает отдельный контейнер без сети.
 
-`cmd/server` собирает приложение; `internal/httpapi` — REST, роли и валидация; `internal/auth` — UUID-сессии и служебные пароли; `internal/store` — SQLite и миграции; `internal/engine` — JSON Lines, очередь и отчёты; `cmd/runner` — изолированное исполнение. Небезопасного локального Python-режима нет.
+В `internal/httpapi` находятся REST, роли и валидация. `internal/auth` управляет UUID-сессиями и bcrypt-учётными данными. `internal/store` ведёт миграции, журнал, историю решений и таймеры. `internal/engine` обрабатывает JSON Lines, очередь и отчёты. [Подсистема входа](identity.md).
 
-```mermaid
-erDiagram
-  groups ||--o{ invite_codes : contains
-  invite_codes |o--o| users : identifies
-  users ||--o{ sessions : authenticates
-  users ||--o| staff_credentials : staff_login
-  users |o--o{ login_events : audits
-  users ||--o{ submissions : submits
-  users ||--o{ drafts : edits
-  labs ||--o{ exercises : contains
-  exercises ||--o{ submissions : checks
-```
-
-users хранит full_name, group_name, invite_code_id, role, session_uuid, last_login_at, last_login_ip, created_at и blocked. Пароля/e-mail в ней нет. Для обычных ученических записей действует уникальный индекс ФИО + группа; разные приглашения позволяют полных тёзок. staff_credentials отдельно хранит служебный login и bcrypt-хэш. sessions — несколько UUIDv4 на пользователя, kind student/staff и expires. users.session_uuid является последним выданным UUID, а не ограничением числа устройств.
-
-Новая идентификация, срок семестра, списки, журнал, API входа и миграция описаны в [identity.md](identity.md). Публичные endpoints register/forgot/reset удалены. Коды и служебные хэши не возвращаются студентам.
+Лабораторная может быть общей или привязанной к учебной группе. Сервер проверяет группу аккаунта при чтении каталога, заданий, черновиков, результатов и вложений. Учитель видит только переданные ему новые решения. Прежние записи остаются в истории.
 
 Практикум сохраняет REST:
 
@@ -40,26 +13,38 @@ users хранит full_name, group_name, invite_code_id, role, session_uuid, la
 | GET /api/catalog | Авторизованный каталог со статусами |
 | GET /api/exercises/:id | Условие, ограничения и первый тест-пример |
 | GET/PUT /api/exercises/:id/draft | Только собственный черновик |
-| POST /api/exercises/:id/submit | `{code,mode,stdin}` → 202 с ID очереди |
-| GET /api/submissions | Свои отправки; `all=1` только для преподавателя |
-| GET /api/submissions/:id | Владелец/преподаватель: код и отчёт |
-| GET /api/teacher/students | ФИО, группы и прогресс |
+| POST /api/exercises/:id/run | `{code,stdin?}` → 202 с ID запуска |
+| POST /api/exercises/:id/submit | `{code,editor_activity?}` или двоичное изображение → ID отправки |
+| GET /api/exercises/:id/review | Текущий статус, максимум, оценка и комментарий |
+| POST /api/labs/:id/clock | Сигнал активной вкладки и накопленное время |
+| GET /api/submissions | Страница метаданных отправок без кода/отчёта; `limit`, `before`, `exercise_id`, для преподавателя `all=1` и `student_id` |
+| GET /api/submissions/:id | Владелец или преподаватель: решение и отчёт |
+| GET /api/submissions/:id/image | Изображение для владельца или преподавателя |
+| GET /api/teacher/students | ФИО, группы, прогресс, присутствие и накопленное время |
 | GET /api/teacher/export | CSV прогресса |
-| PATCH /api/teacher/submissions/:id/review | `{status: passed/revision, feedback}` — проверка письменной или свободной работы |
+| PATCH /api/teacher/submissions/:id/review | `{status, feedback}` для зачёта или возврата попытки |
 | GET /api/teacher/catalog | Каталог с полными тестами |
 | POST/PUT/DELETE /api/teacher/labs и /:id | Лабораторные |
 | POST/PUT/DELETE /api/teacher/exercises и /:id | Упражнения; отправки защищают от удаления |
 | POST /api/teacher/import | Транзакционный импорт каталога |
-| GET /api/admin/users | Пользователи без паролей и UUID |
+| GET /api/admin/users | Профили пользователей и роли |
 | PATCH /api/admin/users/:id | Блокировка; смена служебной роли отдельно от student |
 | GET /api/admin/metrics | Очередь, исполнители, сессии |
 
 HTTP JSON в UTF-8; ошибки `{error: string}`. Все SQL-запросы параметризованы. Для браузерных изменений Origin должен совпадать с APP_URL. JWT заменён на серверные UUIDv4-сессии. Код студента никогда не получает cookie или runner-токен.
 
-История и черновики долговечны в SQLite. Буфер очереди — в памяти; после рестарта незавершённые задания помечаются ошибкой. Stateless runner масштабируется репликами, SQLite остаётся в одном API. Перед копированием тома остановите backend либо используйте Online Backup API с учётом WAL.
+История и черновики долговечны в SQLite. Список отправок выдаётся страницами не более 100 записей без кода и полного отчёта; детали загружаются отдельным запросом. Размер сохраняемого отчёта ограничен 512 КиБ, а суммарный объём кода, отчётов и изображений одного пользователя — 256 МиБ. Буфер очереди — в памяти; после рестарта незавершённые задания помечаются ошибкой. Stateless runner масштабируется репликами, SQLite остаётся в одном API. Перед копированием тома остановите backend либо используйте Online Backup API с учётом WAL.
 
-Каталог practice встроен в Go-образ. labs/exercises имеют catalog_key и archived;
-исторические записи сохраняются. exercise.kind различает python, python_review
-и written. Ручная сдача создаёт статус review; преподаватель переводит его в
-passed или revision с комментарием. Python-файлы реализованы в памяти дочернего
-интерпретатора; реальное открытие файлов по-прежнему блокируется audit hook.
+Встроенный каталог обновляется по версии. `labs` и `exercises` хранят стабильные
+`catalog_key` и признак `archived`. Форматы упражнений заданы как `python`,
+`python_review`, `written` и `image`. Изображения хранятся в SQLite и выдаются
+после проверки доступа.
+
+Возвраты и зачёты фиксируются в отчётах отдельных попыток. Транзакция проверки
+разрешает один переход из ожидания к решению преподавателя. Максимум считается
+по сохранённым возвратам и ограничен двумя баллами снизу.
+
+Таймер в `lab_time` хранит счётчик по учащемуся и лабораторной. Одна активная
+вкладка удерживает его до 15 секунд между сигналами. При ответе браузеру сервер
+использует собственную отметку времени. Сессии с активностью в последние 45 секунд
+считаются присутствующими. Первый вход в упражнение фиксируется в `exercise_visits`.

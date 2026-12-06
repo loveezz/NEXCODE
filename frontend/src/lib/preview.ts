@@ -21,8 +21,6 @@ export function previewResponse(path: string, method: string): unknown {
   if (method === "POST" && pathname === "/auth/logout") return { ok: true };
   if (method !== "GET") throw new Error(previewMessage);
   if (pathname === "/auth/me") return guest;
-  if (pathname === "/auth/options")
-    return { group_mode: "free", groups: [], semester_end: "" };
   if (pathname === "/catalog" || pathname === "/teacher/catalog")
     return catalog;
   if (/^\/exercises\/\d+\/draft$/.test(pathname))
@@ -38,8 +36,8 @@ export function previewResponse(path: string, method: string): unknown {
         : { stdin: "", stdout: "" },
     };
   }
+  if (pathname === "/submissions") return { submissions: [], next_before: 0 };
   if (
-    pathname === "/submissions" ||
     pathname === "/teacher/students" ||
     pathname === "/admin/users" ||
     /^\/teacher\/groups\/\d+\/invites$/.test(pathname)
@@ -54,7 +52,7 @@ export function previewResponse(path: string, method: string): unknown {
       submissions: 0,
     };
   if (pathname === "/teacher/identity")
-    return { group_mode: "free", groups: [], semester_end: "" };
+    return { groups: [], semester_end: "" };
   if (pathname === "/teacher/login-events")
     return { events: [], next_before: 0 };
   throw new Error(previewMessage);

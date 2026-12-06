@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"nexcode/internal/auth"
+	"nexcode/internal/codesim"
 	"nexcode/internal/engine"
 	"nexcode/internal/store"
 	"path/filepath"
@@ -19,6 +21,11 @@ import (
 	"testing"
 	"time"
 )
+
+type testHandler struct {
+	http.Handler
+	store *store.Store
+}
 
 type fakeExecutor struct{}
 
@@ -29,6 +36,11 @@ func (fakeExecutor) Execute(context.Context, engine.Request) (engine.Response, e
 var testHash, _ = bcrypt.GenerateFromPassword([]byte("test-password-123"), 10)
 
 func setup(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	return setupWithSimilarity(t, fakeExecutor{}, "", 4)
+}
+
+func setupWithSimilarity(t *testing.T, executor engine.Executor, python string, capacity int) (http.Handler, *store.Store) {
 	t.Helper()
 	s, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -45,9 +57,13 @@ func setup(t *testing.T) (http.Handler, *store.Store) {
 	if err = a.ConfigureStaff(data); err != nil {
 		t.Fatal(err)
 	}
-	q := engine.NewQueue(s, fakeExecutor{}, 1, 4)
+	q := engine.NewQueue(s, executor, 1, capacity)
 	t.Cleanup(func() { q.Close(); s.DB.Close() })
-	return New(s, a, q, "http://localhost:3000"), s
+	if python != "" {
+		worker := q.StartIdleWorker(codesim.IdleTask(s, python, a.Logger))
+		t.Cleanup(worker.Close)
+	}
+	return testHandler{New(s, a, q, "http://localhost:3000", python != "", python), s}, s
 }
 func request(h http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	return requestIP(h, method, path, body, cookie, "192.0.2.10:1000")
@@ -65,8 +81,37 @@ func requestIP(h http.Handler, method, path, body string, cookie *http.Cookie, a
 }
 func student(t *testing.T, h http.Handler, name, group, code string) (store.User, *http.Cookie) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"full_name": name, "group_name": group, "code": code})
-	w := request(h, "POST", "/api/auth/login", string(body), nil)
+	db := h.(testHandler).store.DB
+	name, _ = store.NormalizeIdentity(name, 150)
+	group, _ = store.NormalizeIdentity(group, 20)
+	if code == "" {
+		sum := sha256.Sum256([]byte(name + "|" + group))
+		code = fmt.Sprintf("T-%x", sum[:8])
+	}
+	var uid int64
+	if err := db.QueryRow(`SELECT user_id FROM student_credentials WHERE login=?`, code).Scan(&uid); err != nil {
+		if _, err = db.Exec(`INSERT OR IGNORE INTO groups(name) VALUES(?)`, group); err != nil {
+			t.Fatal(err)
+		}
+		res, err := db.Exec(`INSERT INTO users(full_name,group_name,role) VALUES(?,?,'student')`, name, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid, _ = res.LastInsertId()
+		hash, err := store.StudentPasswordHash(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`INSERT INTO student_credentials(user_id,login,password_hash) VALUES(?,?,?)`, uid, code, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return loginStudent(t, h, code, code)
+}
+
+func loginStudent(t *testing.T, h http.Handler, login, password string) (store.User, *http.Cookie) {
+	t.Helper()
+	w := request(h, "POST", "/api/auth/login", credentials(login, password), nil)
 	if w.Code != 200 {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
@@ -76,10 +121,15 @@ func student(t *testing.T, h http.Handler, name, group, code string) (store.User
 	}
 	cookie := w.Result().Cookies()[0]
 	parsed, err := uuid.Parse(cookie.Value)
-	if err != nil || parsed.Version() != 4 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge <= 86400 {
+	if err != nil || parsed.Version() != 4 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge <= 0 {
 		t.Fatalf("invalid cookie: %+v", cookie)
 	}
 	return u, cookie
+}
+
+func credentials(login, password string) string {
+	body, _ := json.Marshal(map[string]string{"login": login, "password": password})
+	return string(body)
 }
 func staff(t *testing.T, h http.Handler, login string) *http.Cookie {
 	t.Helper()
@@ -151,6 +201,92 @@ func TestValidationRolesAndCSRF(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginFieldValidation(t *testing.T) {
+	h, s := setup(t)
+	for _, body := range []string{
+		credentials("", "pass"), credentials("has space", "pass"), credentials("student", ""), credentials("student", strings.Repeat("Я", 37)),
+	} {
+		w := request(h, "POST", "/api/auth/login", body, nil)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "Введите логин и пароль") || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("invalid student login: %d %s", w.Code, w.Body)
+		}
+	}
+	const staffURL = "/api/auth/staff/login"
+	denied := request(h, "POST", staffURL, `{"login":"admin","password":"wrong-password"}`, nil)
+	for _, item := range []struct{ login, password string }{
+		{" \t", "test-password-123"},
+		{"ad min", "test-password-123"},
+		{"admin", ""},
+		{"admin", strings.Repeat("Я", 37)},
+	} {
+		body, _ := json.Marshal(map[string]string{"login": item.login, "password": item.password})
+		w := request(h, "POST", staffURL, string(body), nil)
+		if w.Code != 401 || w.Body.String() != denied.Body.String() || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("invalid staff login response: %d %s", w.Code, w.Body)
+		}
+	}
+	var sessions int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions); err != nil || sessions != 0 {
+		t.Fatalf("invalid credentials created sessions: %d, %v", sessions, err)
+	}
+}
+
+func TestRunAndSubmissionValidateUTF8Limits(t *testing.T) {
+	h, s := setup(t)
+	u, cookie := student(t, h, "Автор Решения", "TEST", "")
+	eid := exerciseOfKind(t, s, "python")
+	url := fmt.Sprintf("/api/exercises/%d", eid)
+	for _, item := range []struct{ route, body, message string }{
+		{"/submit", `{"code":" \t\n\u00a0"}`, "Введите код или письменный ответ"},
+		{"/submit", `{"code":"x","mode":"check"}`, "Некорректный JSON"},
+		{"/submit", fmt.Sprintf(`{"code":%q}`, strings.Repeat("Я", maxCodeBytes/2+1)), "Код или письменный ответ превышает 64 КБ"},
+		{"/run", fmt.Sprintf(`{"code":"print(1)","stdin":%q}`, strings.Repeat("Я", maxStdinBytes/2+1)), "Входные данные превышают 32 КБ"},
+	} {
+		w := request(h, "POST", url+item.route, item.body, cookie)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), item.message) {
+			t.Fatalf("expected %q, got %d %s", item.message, w.Code, w.Body)
+		}
+	}
+	submissions, err := s.Submissions(u.ID, 0, false, 0, 0, 50)
+	if err != nil || len(submissions.Submissions) != 0 {
+		t.Fatalf("invalid requests created submissions: %d, %v", len(submissions.Submissions), err)
+	}
+	body := fmt.Sprintf(`{"code":%q,"stdin":%q}`, strings.Repeat("Я", maxCodeBytes/2), strings.Repeat("Я", maxStdinBytes/2))
+	if w := request(h, "POST", url+"/run", body, cookie); w.Code != 202 {
+		t.Fatalf("rejected limits: %d %s", w.Code, w.Body)
+	}
+}
+
+func exerciseOfKind(t *testing.T, s *store.Store, kind string) int64 {
+	t.Helper()
+	var eid int64
+	if err := s.DB.QueryRow(`SELECT min(id) FROM exercises WHERE kind=?`, kind).Scan(&eid); err != nil {
+		t.Fatal(err)
+	}
+	return eid
+}
+
+func TestDraftRequiresExplicitCodeButAcceptsEmptyString(t *testing.T) {
+	h, _ := setup(t)
+	_, cookie := student(t, h, "Автор Черновика", "TEST", "")
+	const url = "/api/exercises/1/draft"
+	if w := request(h, "PUT", url, `{"code":"saved"}`, cookie); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	for _, body := range []string{`{}`, `{"code":null}`} {
+		if w := request(h, "PUT", url, body, cookie); w.Code != 400 {
+			t.Fatalf("accepted missing draft code: %d %s", w.Code, w.Body)
+		}
+	}
+	if w := request(h, "GET", url, "", cookie); w.Code != 200 || !strings.Contains(w.Body.String(), `"code":"saved"`) {
+		t.Fatalf("draft was overwritten: %d %s", w.Code, w.Body)
+	}
+	if w := request(h, "PUT", url, `{"code":""}`, cookie); w.Code != 200 {
+		t.Fatalf("rejected empty draft: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestInvitesNamesakesUniformDenialsAndAdoption(t *testing.T) {
 	h, s := setup(t)
 	old, cookie := student(t, h, "Иванов Иван Иванович", "ИТ-1", "")
@@ -162,20 +298,10 @@ func TestInvitesNamesakesUniformDenialsAndAdoption(t *testing.T) {
 	if w.Code != 201 {
 		t.Fatal(w.Body)
 	}
-	w = request(h, "PUT", fmt.Sprintf("/api/teacher/groups/%d", gid), `{"name":"ИТ-1","invite_required":true}`, admin)
-	if w.Code != 200 {
-		t.Fatal(w.Body)
-	}
-	if w = request(h, "GET", "/api/catalog", "", cookie); w.Code != 401 {
-		t.Fatal("unverified session survived code requirement")
-	}
-	adopted, first := student(t, h, "Иванов Иван Иванович", "ИТ-1", "ab12cd")
-	if adopted.ID != old.ID {
-		t.Fatal("progress identity not preserved")
-	}
-	namesake, second := student(t, h, "Иванов Иван Иванович", "ИТ-1", "XY34EF")
-	if namesake.ID == old.ID {
-		t.Fatal("namesakes merged")
+	adopted, first := loginStudent(t, h, old.Login, old.Login)
+	namesake, second := loginStudent(t, h, "XY34EF", "XY34EF")
+	if adopted.ID != old.ID || namesake.ID == old.ID || namesake.FullName != old.FullName {
+		t.Fatal("namesake identity mismatch or previous profile lost")
 	}
 	if w = request(h, "GET", "/api/exercises/1/draft", "", first); !strings.Contains(w.Body.String(), "my draft") {
 		t.Fatal("draft lost")
@@ -183,13 +309,60 @@ func TestInvitesNamesakesUniformDenialsAndAdoption(t *testing.T) {
 	if w = request(h, "GET", "/api/exercises/1/draft", "", second); strings.Contains(w.Body.String(), "my draft") {
 		t.Fatal("draft leaked")
 	}
-	one := request(h, "POST", "/api/auth/login", `{"full_name":"Иванов Иван Иванович","group_name":"ИТ-1","code":"NOPE"}`, nil)
-	two := request(h, "POST", "/api/auth/login", `{"full_name":"Неизвестное Имя","group_name":"ИТ-1","code":"AB12CD"}`, nil)
+	one := request(h, "POST", "/api/auth/login", credentials("XY34EF", "wrong"), nil)
+	two := request(h, "POST", "/api/auth/login", credentials("unknown", "wrong"), nil)
 	if one.Code != 401 || two.Code != 401 || one.Body.String() != two.Body.String() {
 		t.Fatal("credential enumeration")
 	}
-	if w = request(h, "PUT", fmt.Sprintf("/api/teacher/groups/%d", gid), `{"name":"ИТ-1","invite_required":false}`, admin); w.Code != 409 {
-		t.Fatal("ambiguous passwordless group allowed")
+}
+
+func TestSemesterExtensionDoesNotReviveExpiredSession(t *testing.T) {
+	h, s := setup(t)
+	teacher := staff(t, h, "teacher")
+	_, cookie := student(t, h, "Истёкший Студент", "EXP", "")
+	if _, err := s.DB.Exec(`UPDATE sessions SET expires=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), cookie.Value); err != nil {
+		t.Fatal(err)
+	}
+	target := time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+	body := fmt.Sprintf(`{"semester_end":"%s"}`, target)
+	if w := request(h, "PUT", "/api/teacher/identity", body, teacher); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := request(h, "GET", "/api/auth/me", "", cookie); w.Code != 401 {
+		t.Fatalf("expired session was revived: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSubmissionHistoryIsBoundedAndDoesNotInlineDetails(t *testing.T) {
+	h, s := setup(t)
+	u, cookie := student(t, h, "История Студента", "HISTORY", "")
+	for i := 0; i < 3; i++ {
+		if _, err := s.DB.Exec(`INSERT INTO submissions(user_id,exercise_id,code,mode,status,report) VALUES(?,1,?,'check','review',?)`, u.ID, fmt.Sprintf("secret-code-%d", i), `{"review":"pending","private":"secret-report"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := request(h, "GET", "/api/submissions?limit=2", "", cookie)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "secret-code") || strings.Contains(w.Body.String(), "secret-report") {
+		t.Fatalf("history exposed details: %d %s", w.Code, w.Body)
+	}
+	var page store.SubmissionPage
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Submissions) != 2 || page.NextBefore == 0 {
+		t.Fatalf("invalid first page: %+v, %v", page, err)
+	}
+	w = request(h, "GET", fmt.Sprintf("/api/submissions?limit=2&before=%d", page.NextBefore), "", cookie)
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Submissions) != 1 || page.NextBefore != 0 {
+		t.Fatalf("invalid second page: %+v, %v", page, err)
+	}
+}
+
+func TestLogoutReportsSessionRevocationFailure(t *testing.T) {
+	h, s := setup(t)
+	_, cookie := student(t, h, "Выход Студента", "LOGOUT", "")
+	if err := s.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(h, "POST", "/api/auth/logout", `{}`, cookie); w.Code != 503 {
+		t.Fatalf("logout hid storage failure: %d %s", w.Code, w.Body)
 	}
 }
 func TestTeacherSemesterAndSessionClear(t *testing.T) {
@@ -197,7 +370,7 @@ func TestTeacherSemesterAndSessionClear(t *testing.T) {
 	teacher := staff(t, h, "teacher")
 	u, cookie := student(t, h, "Сидоров Пётр", "ПИ-22", "")
 	target := time.Now().AddDate(0, 0, 30).UTC().Format("2006-01-02")
-	body := fmt.Sprintf(`{"group_mode":"list","semester_end":"%s"}`, target)
+	body := fmt.Sprintf(`{"semester_end":"%s"}`, target)
 	w := request(h, "PUT", "/api/teacher/identity", body, teacher)
 	if w.Code != 200 {
 		t.Fatal(w.Body)
@@ -207,7 +380,7 @@ func TestTeacherSemesterAndSessionClear(t *testing.T) {
 	if time.Unix(expires, 0).UTC().Format("2006-01-02") != target {
 		t.Fatal("semester change not applied")
 	}
-	if w = request(h, "POST", "/api/auth/login", `{"full_name":"Имя","group_name":"НЕИЗВЕСТНАЯ"}`, nil); w.Code != 401 {
+	if w = request(h, "POST", "/api/auth/login", `{"login":"none","password":"none","group_name":"НЕИЗВЕСТНАЯ"}`, nil); w.Code != 400 {
 		t.Fatal("unknown group allowed")
 	}
 	if w = request(h, "DELETE", fmt.Sprintf("/api/teacher/students/%d/sessions", u.ID), "", teacher); w.Code != 200 {
@@ -222,13 +395,13 @@ func TestTeacherSemesterAndSessionClear(t *testing.T) {
 }
 func TestLoginRateLimitAndRoleBoundary(t *testing.T) {
 	h, _ := setup(t)
-	for i := 0; i < 10; i++ {
-		body := fmt.Sprintf(`{"full_name":"Студент %d","group_name":"RATE"}`, i)
-		if w := request(h, "POST", "/api/auth/login", body, nil); w.Code != 200 {
+	u, _ := student(t, h, "Ограничение Входа", "RATE", "")
+	for i := 0; i < 7; i++ {
+		if w := requestIP(h, "POST", "/api/auth/login", credentials(u.Login, "wrong"), nil, fmt.Sprintf("192.0.2.%d:1000", 100+i)); w.Code != 401 {
 			t.Fatal(w.Body)
 		}
 	}
-	if w := request(h, "POST", "/api/auth/login", `{"full_name":"Имя","group_name":"RATE"}`, nil); w.Code != 429 {
+	if w := request(h, "POST", "/api/auth/login", credentials(u.Login, "wrong"), nil); w.Code != 429 {
 		t.Fatal("rate limit missing")
 	}
 	admin := staff(t, h, "admin")
@@ -251,7 +424,7 @@ func TestBlockedIdentityAndAudit(t *testing.T) {
 	if w := request(h, "GET", "/api/auth/me", "", cookie); w.Code != 401 {
 		t.Fatal("blocked session accepted")
 	}
-	if w := request(h, "POST", "/api/auth/login", `{"full_name":"Студент Журнал","group_name":"LOG"}`, nil); w.Code != 401 {
+	if w := request(h, "POST", "/api/auth/login", credentials(u.Login, u.Login), nil); w.Code != 401 {
 		t.Fatal("blocked identity logged in")
 	}
 	var success, denied int
@@ -262,9 +435,9 @@ func TestBlockedIdentityAndAudit(t *testing.T) {
 	}
 }
 func TestClientIPOnlyTrustsConfiguredProxy(t *testing.T) {
-	h, s := setup(t)
-	_ = s
-	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"full_name":"Иванов Иван","group_name":"IP"}`))
+	h, _ := setup(t)
+	account, _ := student(t, h, "Иванов Иван", "IP", "")
+	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(credentials(account.Login, account.Login)))
 	r.RemoteAddr = "192.0.2.30:1000"
 	r.Header.Set("X-Forwarded-For", "198.51.100.99")
 	w := httptest.NewRecorder()

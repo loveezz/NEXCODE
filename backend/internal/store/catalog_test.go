@@ -59,3 +59,28 @@ func TestPracticeReplacesCatalogWithoutLosingStudentWork(t *testing.T) {
 		t.Fatal("broken foreign keys")
 	}
 }
+
+func TestPracticeUpdateKeepsTeacherAdditions(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	if err := s.Seed(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO labs(id,title,description,position,source) VALUES(100,'Local lab','',5,'custom');
+		INSERT INTO exercises(id,lab_id,title,statement,template,tests) VALUES
+		(200,100,'Local exercise','Local','',''),(201,1,'Extra exercise','Extra','','');
+		UPDATE settings SET value='previous-version' WHERE key='practice_catalog_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seed(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{200, 201} {
+		if _, err := s.Exercise(id); err != nil {
+			t.Errorf("teacher exercise %d disappeared on update: %v", id, err)
+		}
+	}
+}

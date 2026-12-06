@@ -16,6 +16,7 @@ class VirtualFiles:
         self.files = dict(files)
         self.denied = set(denied)
         self.handles = []
+        self.writers = set()
 
     def open(self, filename, mode="r", buffering=-1, encoding=None, errors=None, newline=None, **kwargs):
         if not isinstance(filename, str) and hasattr(filename, "__fspath__"):
@@ -26,8 +27,13 @@ class VirtualFiles:
             raise PermissionError("Нет доступа к учебному файлу")
         if mode not in ("r", "w", "a", "r+", "w+", "a+", "x", "x+"):
             raise ValueError("Учебная среда поддерживает текстовые режимы r, w, a, x и +")
+        writable = mode[0] in "wax" or "+" in mode
+        if writable and filename in self.writers:
+            raise OSError("Учебный файл уже открыт для записи")
         if encoding and encoding.lower().replace("-", "") not in ("utf8", "utf8sig"):
             raise ValueError("Используйте UTF-8")
+        if newline not in (None, "", "\n", "\r", "\r\n"):
+            raise ValueError("Некорректный режим перевода строк")
         if mode.startswith("r") and filename not in self.files:
             raise FileNotFoundError(f"Файл {filename} не найден")
         if mode.startswith("x") and filename in self.files:
@@ -37,7 +43,6 @@ class VirtualFiles:
         if mode[0] in "wx": self.files[filename] = ""
         if mode.startswith("a"): self.files.setdefault(filename, "")
         owner = self
-        writable = mode[0] in "wax" or "+" in mode
 
         class Handle(io.StringIO):
             def __init__(self):
@@ -83,9 +88,15 @@ class VirtualFiles:
                     owner.files[filename]=value
 
             def close(self):
-                self.flush(); super().close()
+                try:
+                    self.flush()
+                finally:
+                    if writable: owner.writers.discard(filename)
+                    super().close()
 
-        handle=Handle(); self.handles.append(handle)
+        handle=Handle()
+        if writable: self.writers.add(filename)
+        self.handles.append(handle)
         return handle
 
 

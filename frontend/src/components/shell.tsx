@@ -32,6 +32,8 @@ export function useUser() {
     queryKey: ["me"],
     queryFn: () => api<User>("/auth/me"),
     retry: false,
+    refetchInterval: (q) =>
+      q.state.data?.role === "student" && !isPreview ? 15000 : false,
   });
 }
 const nav = [
@@ -72,7 +74,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   };
   const [logoutError, setLogoutError] = useState("");
   if (isPending) return <Loading text="Подключаем рабочее пространство…" />;
-  if (error || !user)
+  if (!user)
     return (
       <main className="standalone">
         <ErrorState error={error} retry={() => refetch()} />
@@ -80,15 +82,17 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     );
   const section = path.startsWith("/exercise")
     ? "Рабочее пространство"
-    : path === "/teacher"
-      ? "Студенты"
-      : path === "/manage"
-        ? "Управление каталогом"
-        : path === "/admin"
-          ? "Администрирование"
-          : path === "/identity"
-            ? "Группы и вход"
-            : nav.find((n) => n.href === path)?.label || "Обзор";
+    : path === "/settings"
+      ? "Настройки аккаунта"
+      : path === "/teacher"
+        ? "Студенты"
+        : path === "/manage"
+          ? "Управление каталогом"
+          : path === "/admin"
+            ? "Администрирование"
+            : path === "/identity"
+              ? "Группы и вход"
+              : nav.find((n) => n.href === path)?.label || "Обзор";
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -112,6 +116,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <Link
               href={n.href}
               key={n.href}
+              aria-label={n.label}
               className={`nav-item ${path === n.href ? "active" : ""}`}
             >
               <n.icon size={18} />
@@ -158,6 +163,14 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           </>
         )}
         <div className="sidebar-bottom">
+          {user.role === "student" && (
+            <Link
+              href="/settings"
+              className={`nav-item ${path === "/settings" ? "active" : ""}`}
+            >
+              <Settings2 size={18} /> Настройки аккаунта
+            </Link>
+          )}
           <Link className="help-card" href="/guide">
             <span>
               <HelpCircle size={18} />
@@ -233,6 +246,14 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             </span>
           </div>
         </header>
+        {user.initial_password && path !== "/settings" && (
+          <div className="preview-banner" role="status">
+            <span>Вы используете начальный пароль.</span>
+            <Link className="text-link" href="/settings">
+              Изменить пароль
+            </Link>
+          </div>
+        )}
         {isPreview && (
           <div className="preview-banner" role="status">
             <strong>Предварительный просмотр</strong>

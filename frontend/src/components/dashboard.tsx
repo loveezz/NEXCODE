@@ -19,7 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, date, solved } from "@/lib/api";
-import type { Catalog, Submission } from "@/lib/types";
+import type { Catalog, SubmissionPage } from "@/lib/types";
 import { useUser } from "./shell";
 import { Empty, ErrorState, Loading, Progress, Status } from "./common";
 import { Button } from "./ui/button";
@@ -36,7 +36,7 @@ export default function Dashboard({ initial }: { initial?: Catalog }) {
   const { data: user } = useUser();
   const history = useQuery({
     queryKey: ["history"],
-    queryFn: () => api<Submission[]>("/submissions"),
+    queryFn: () => api<SubmissionPage>("/submissions?limit=3"),
   });
   if (isPending) return <Loading />;
   if (error || !data)
@@ -300,7 +300,7 @@ export default function Dashboard({ initial }: { initial?: Catalog }) {
                 error={history.error}
                 retry={() => history.refetch()}
               />
-            ) : !history.data?.length ? (
+            ) : !history.data?.submissions.length ? (
               <div className="activity-empty">
                 <span>
                   <Terminal size={19} />
@@ -314,7 +314,7 @@ export default function Dashboard({ initial }: { initial?: Catalog }) {
               </div>
             ) : (
               <div className="activity-list">
-                {history.data.slice(0, 3).map((s) => (
+                {history.data.submissions.map((s) => (
                   <Link href={`/history?id=${s.id}`} key={s.id}>
                     <span
                       className={`activity-dot ${solved(s.status) ? "green-dot" : ""}`}

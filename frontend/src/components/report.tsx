@@ -23,8 +23,15 @@ export default function ReportView({
               ? "На проверке преподавателя"
               : report.review === "accepted"
                 ? "Работа зачтена"
-                : "Нужна доработка"}
+                : report.review === "superseded"
+                  ? "Отправлен новый вариант"
+                  : "Нужна доработка"}
           </strong>
+          {report.grade ? (
+            <p>Оценка {report.grade} из 5</p>
+          ) : report.max_grade ? (
+            <p>Максимальная оценка {report.max_grade} из 5</p>
+          ) : null}
           {report.feedback && <p>{report.feedback}</p>}
         </div>
       )}

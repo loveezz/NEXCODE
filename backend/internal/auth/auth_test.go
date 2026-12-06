@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+func seedStudent(t *testing.T, s *store.Store) {
+	t.Helper()
+	hash, err := store.StudentPasswordHash("learner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DB.Exec(`INSERT INTO groups(name) VALUES('TEST'); INSERT INTO users(id,full_name,group_name,role) VALUES(1,'TEST STUDENT','TEST','student'); INSERT INTO student_credentials(user_id,login,password_hash) VALUES(1,'learner',?)`, hash); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConcurrentLoginsKeepOneIdentityAndManySessions(t *testing.T) {
 	s, err := store.Open(filepath.Join(t.TempDir(), "identity.db"))
 	if err != nil {
@@ -22,6 +33,7 @@ func TestConcurrentLoginsKeepOneIdentityAndManySessions(t *testing.T) {
 	var logs bytes.Buffer
 	a := &Service{Store: s, Secure: true, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 	a.InitSemester("")
+	seedStudent(t, s)
 	var wg sync.WaitGroup
 	cookies := make(chan string, 24)
 	for i := 0; i < 24; i++ {
@@ -29,7 +41,7 @@ func TestConcurrentLoginsKeepOneIdentityAndManySessions(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			w := httptest.NewRecorder()
-			_, er := a.StudentLogin(w, "ИВАНОВ ИВАН", "ПИ-21", "", "192.0.2.1")
+			_, er := a.StudentLogin(w, "learner", "learner", "192.0.2.1")
 			if er != nil {
 				t.Error(er)
 				return
@@ -70,8 +82,9 @@ func TestExpiredSemesterAndSessionDenied(t *testing.T) {
 	defer s.DB.Close()
 	a := &Service{Store: s}
 	a.InitSemester("")
+	seedStudent(t, s)
 	w := httptest.NewRecorder()
-	_, err = a.StudentLogin(w, "TEST STUDENT", "TEST", "", "192.0.2.1")
+	_, err = a.StudentLogin(w, "learner", "learner", "192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +96,7 @@ func TestExpiredSemesterAndSessionDenied(t *testing.T) {
 		t.Fatal("expired session accepted")
 	}
 	s.DB.Exec(`UPDATE settings SET value='2000-01-01' WHERE key='semester_end'`)
-	if _, err = a.StudentLogin(httptest.NewRecorder(), "OTHER STUDENT", "TEST", "", "192.0.2.1"); err != ErrDenied {
+	if _, err = a.StudentLogin(httptest.NewRecorder(), "learner", "learner", "192.0.2.1"); err != ErrDenied {
 		t.Fatal("expired semester accepted", err)
 	}
 	var count int

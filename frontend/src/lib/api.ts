@@ -54,11 +54,25 @@ export const statusLabels: Record<string, string> = {
   executed: "Выполнено",
   review: "На проверке преподавателя",
   revision: "Нужна доработка",
+  superseded: "Отправлен новый вариант",
+  not_submitted: "Ещё не отправлено",
 };
-export const date = (v: string) =>
+export const date = (v: string, withYear = false) =>
   new Date(v).toLocaleString("ru-RU", {
     day: "numeric",
     month: "short",
+    year: withYear ? "numeric" : undefined,
     hour: "2-digit",
     minute: "2-digit",
   });
+
+export const elapsed = (milliseconds: number) => {
+  const seconds = Math.floor(milliseconds / 1000);
+  return [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ]
+    .map((value) => String(value).padStart(2, "0"))
+    .join(":");
+};

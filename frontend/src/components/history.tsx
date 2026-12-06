@@ -12,12 +12,92 @@ import {
   X,
 } from "lucide-react";
 import { api, date, send } from "@/lib/api";
-import type { Submission } from "@/lib/types";
+import type {
+  CodeSimilarity,
+  EditorActivity,
+  Submission,
+  SubmissionPage,
+} from "@/lib/types";
 import { Empty, ErrorState, Loading, Status } from "./common";
 import ReportView from "./report";
-import DiagramPreview from "./diagram-preview";
+import SubmissionImage from "./submission-image";
 import { useUser } from "./shell";
 import { Button } from "./ui/button";
+const similarityPercent = new Intl.NumberFormat("ru-RU", {
+  style: "percent",
+  maximumFractionDigits: 1,
+});
+type CodeReview = {
+  status: "analyzed" | "insufficient_data" | "not_applicable";
+  reason?: string;
+  score: number;
+  review_suggested: boolean;
+  findings: { label: string; points: number; lines?: number[] }[];
+};
+
+function CodeReviewPanel({
+  submissionId,
+  reviewerId,
+}: {
+  submissionId: number;
+  reviewerId: number;
+}) {
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ["code-review", reviewerId, submissionId],
+    queryFn: ({ signal }) =>
+      api<CodeReview>(`/teacher/submissions/${submissionId}/code-review`, {
+        signal,
+      }),
+    retry: false,
+  });
+  if (isPending) return null;
+  return (
+    <section className="code-review-panel" aria-labelledby="code-review-title">
+      <h4 id="code-review-title">Статический анализ кода</h4>
+      {error ? (
+        <p>
+          Анализ временно недоступен.{" "}
+          <Button size="sm" variant="ghost" onClick={() => refetch()}>
+            Повторить
+          </Button>
+        </p>
+      ) : data?.status === "not_applicable" ? (
+        <p>Статический анализ применяется к решениям на Python.</p>
+      ) : data?.status === "insufficient_data" ? (
+        <p>
+          {data.reason === "invalid_python"
+            ? "Синтаксическая ошибка помешала анализу."
+            : "Недостаточно данных для анализа."}
+        </p>
+      ) : data ? (
+        <>
+          <p>
+            <strong>Баллы по правилам — {data.score}</strong>
+            {data.review_suggested && " · Приоритет для ручного просмотра"}
+          </p>
+          <small>
+            Баллы отражают совпадения с правилами. Авторство по ним определить
+            нельзя.
+          </small>
+          <ul>
+            {data.findings.map(({ label, points, lines }) => (
+              <li key={label}>
+                {label}
+                {points !== 0 && (
+                  <strong> · {points > 0 ? `+${points}` : points}</strong>
+                )}
+                {lines?.length ? (
+                  <small> · Строки {lines.join(", ")}</small>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 export default function HistoryView() {
   const { data: currentUser } = useUser();
   const canReview =
@@ -31,18 +111,20 @@ export default function HistoryView() {
     params.get("id") ? Number(params.get("id")) : null,
   );
   const [filter, setFilter] = useState("all");
+  const [before, setBefore] = useState<number | null>(null);
   useEffect(() => {
     setFeedback("");
     setReviewError("");
   }, [selected]);
-  const all = params.get("all") === "1";
+  const all = canReview && params.get("all") !== "0";
   const student = params.get("student");
   const exercise = params.get("exercise");
+  useEffect(() => setBefore(null), [all, student, exercise]);
   const history = useQuery({
-    queryKey: ["history", all, exercise],
+    queryKey: ["history", currentUser?.id, all, exercise, student, before],
     queryFn: () =>
-      api<Submission[]>(
-        `/submissions?all=${all ? "1" : "0"}&exercise_id=${exercise || ""}`,
+      api<SubmissionPage>(
+        `/submissions?all=${all ? "1" : "0"}&exercise_id=${exercise || ""}&student_id=${all ? student || "" : ""}&before=${before || ""}&limit=50`,
       ),
   });
   const detail = useQuery({
@@ -50,19 +132,48 @@ export default function HistoryView() {
     queryFn: () => api<Submission>(`/submissions/${selected}`),
     enabled: selected !== null,
     refetchInterval: (q) =>
-      q.state.data && ["running", "queued"].includes(q.state.data.status)
+      q.state.data &&
+      ["running", "queued", "review"].includes(q.state.data.status)
         ? 1000
         : false,
   });
-  const visible = history.data?.filter(
+  const editorActivity = useQuery({
+    queryKey: ["editor-activity", selected, currentUser?.id],
+    queryFn: () =>
+      api<{ activity: EditorActivity | null }>(
+        `/teacher/submissions/${selected}/editor-activity`,
+      ),
+    enabled:
+      canReview &&
+      selected !== null &&
+      ["check", "review"].includes(detail.data?.mode || "") &&
+      !detail.data?.has_image,
+  });
+  const activity = canReview ? editorActivity.data?.activity : null;
+  const similarity = useQuery({
+    queryKey: ["code-similarity", selected, currentUser?.id],
+    queryFn: () =>
+      api<CodeSimilarity>(`/teacher/submissions/${selected}/similarity`),
+    enabled:
+      canReview &&
+      selected !== null &&
+      ["check", "review"].includes(detail.data?.mode || "") &&
+      !detail.data?.has_image,
+    refetchInterval: (query) =>
+      query.state.data?.status === "pending" ? 1500 : false,
+  });
+  const comparison =
+    canReview && similarity.data?.status === "analyzed"
+      ? similarity.data
+      : null;
+  const visible = history.data?.submissions.filter(
     (s) =>
-      (!student || s.user_id === Number(student)) &&
-      (filter === "all" ||
-        (filter === "review"
-          ? s.status === "review"
-          : filter === "check"
-            ? s.mode === "check"
-            : s.mode === "run")),
+      filter === "all" ||
+      (filter === "review"
+        ? s.status === "review"
+        : filter === "check"
+          ? s.mode === "check" || s.mode === "review"
+          : s.mode === "run"),
   );
   return (
     <div>
@@ -74,7 +185,7 @@ export default function HistoryView() {
         </div>
         <span className="semester">
           <HistoryIcon size={15} />
-          {history.data?.length || 0} отправок
+          {history.data?.submissions.length || 0} на странице
         </span>
       </div>
       <div className="history-filters">
@@ -103,7 +214,7 @@ export default function HistoryView() {
             <thead>
               <tr>
                 <th>Отправка / упражнение</th>
-                {all && <th>Студент</th>}
+                {all && <th>Автор</th>}
                 <th>Режим</th>
                 <th>Результат</th>
                 <th>Отправлено</th>
@@ -125,13 +236,17 @@ export default function HistoryView() {
                   {all && <td>{s.login}</td>}
                   <td>
                     <span className="mode-tag">
-                      {s.mode === "check" ? "Проверка" : "Запуск"}
+                      {s.mode === "run"
+                        ? "Запуск"
+                        : s.review
+                          ? "Ручная проверка"
+                          : "Автотесты"}
                     </span>
                   </td>
                   <td>
                     <Status status={s.status} />
                   </td>
-                  <td className="muted">{date(s.created_at)}</td>
+                  <td className="muted">{date(s.created_at, true)}</td>
                   <td>
                     <ChevronRight size={15} />
                   </td>
@@ -149,6 +264,28 @@ export default function HistoryView() {
             <ArrowUpRight size={14} />
           </Link>
         </Empty>
+      )}
+      {(before || history.data?.next_before) && (
+        <div className="journal-pagination">
+          {before && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setBefore(null)}
+            >
+              К последним отправкам
+            </Button>
+          )}
+          {!!history.data?.next_before && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setBefore(history.data!.next_before)}
+            >
+              Предыдущие отправки
+            </Button>
+          )}
+        </div>
       )}
       {selected !== null && (
         <div className="modal-backdrop" onClick={() => setSelected(null)}>
@@ -181,7 +318,7 @@ export default function HistoryView() {
                 <>
                   <div className="submission-meta">
                     <Status status={detail.data.status} />
-                    <span>{date(detail.data.created_at)}</span>
+                    <span>{date(detail.data.created_at, true)}</span>
                     <Button asChild size="sm" variant="secondary">
                       <Link href={exerciseHref(detail.data.exercise_id)}>
                         <Code2 size={14} />
@@ -190,11 +327,71 @@ export default function HistoryView() {
                     </Button>
                   </div>
                   <h4>Решение</h4>
-                  <pre className="source-code">{detail.data.code}</pre>
-                  {detail.data.report.review && (
-                    <DiagramPreview text={detail.data.code} />
+                  {detail.data.has_image ? (
+                    <SubmissionImage key={detail.data.id} id={detail.data.id} />
+                  ) : (
+                    <pre className="source-code">{detail.data.code}</pre>
                   )}
-                  {canReview && detail.data.report.review && (
+                  {activity && (
+                    <details className="editor-activity-summary">
+                      <summary>Сводка правок редактора</summary>
+                      <p>
+                        Правок {activity.edits}, вставок {activity.pastes},
+                        отмен {activity.undos}, повторов {activity.redos}.
+                        Активные интервалы заняли {activity.active_seconds} с.
+                      </p>
+                      <p>
+                        Добавлено {activity.added_units} и удалено{" "}
+                        {activity.removed_units} единиц UTF-16.
+                      </p>
+                      <small>
+                        Счётчики сообщены браузером и описывают только
+                        наблюдаемую работу в редакторе. Они не устанавливают
+                        происхождение кода.
+                      </small>
+                    </details>
+                  )}
+                  {comparison && (
+                    <details className="editor-activity-summary">
+                      <summary>Токенное сходство решений</summary>
+                      <p>
+                        Сравнено решений по этой задаче — {comparison.compared}.
+                      </p>
+                      <small>
+                        Общие отпечатки встречаются в шаблонах и типовых
+                        решениях. Сходство не устанавливает факт заимствования.
+                      </small>
+                      {comparison.matches.length > 0 && (
+                        <ul>
+                          {comparison.matches.map((match) => (
+                            <li key={match.submission_id}>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setSelected(match.submission_id)}
+                              >
+                                Отправка №{match.submission_id}
+                              </Button>
+                              {" · "}
+                              {match.shared_fingerprints} общих отпечатков
+                              {" · "}
+                              {similarityPercent.format(match.containment)} от
+                              меньшего набора
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </details>
+                  )}
+                  {canReview &&
+                    ["check", "review"].includes(detail.data.mode) &&
+                    !detail.data.has_image && (
+                      <CodeReviewPanel
+                        submissionId={selected}
+                        reviewerId={currentUser.id}
+                      />
+                    )}
+                  {canReview && detail.data.report.review === "pending" && (
                     <div className="review-form">
                       <label>
                         Комментарий преподавателя
@@ -239,6 +436,7 @@ export default function HistoryView() {
                                     "history",
                                     "catalog",
                                     "students",
+                                    "exercise-review",
                                   ].map((key) =>
                                     client.invalidateQueries({
                                       queryKey: [key],
@@ -260,7 +458,7 @@ export default function HistoryView() {
                   )}
                   <ReportView
                     report={detail.data.report}
-                    mode={detail.data.mode}
+                    mode={detail.data.report.run_mode || detail.data.mode}
                   />
                 </>
               )

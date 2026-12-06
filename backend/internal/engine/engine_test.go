@@ -42,6 +42,37 @@ func TestOutputComparison(t *testing.T) {
 	}
 }
 
+func TestAnalysisLeaseYieldsToGrading(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "priority.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	q := NewQueue(s, fixtureExecutor{}, 0, 1)
+	defer q.Close()
+	started, exited := make(chan struct{}), make(chan struct{})
+	go q.RunWhenIdle(context.Background(), func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		close(exited)
+	})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("analysis lease was not acquired")
+	}
+	q.RunWhenIdle(context.Background(), func(context.Context) { t.Fatal("overlapping analysis") })
+	if !q.Submit(Job{}) {
+		t.Fatal("grading submission was blocked")
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("analysis did not yield to grading")
+	}
+	q.RunWhenIdle(context.Background(), func(context.Context) { t.Fatal("analysis started with grading queued") })
+}
+
 type fixtureExecutor struct{}
 
 func (fixtureExecutor) Execute(ctx context.Context, r Request) (Response, error) {
@@ -92,4 +123,27 @@ func TestQueuePersistsExpectedAndActual(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("queue did not complete")
+}
+
+func TestPersistedReportHasAggregateSizeLimit(t *testing.T) {
+	large := strings.Repeat("Я", 64<<10)
+	report := Report{Results: make([]TestResult, 20), Lint: []Diagnostic{}}
+	for i := range report.Results {
+		report.Results[i] = TestResult{
+			Result:        Result{Stdout: large, Stderr: large, Files: map[string]string{"output.txt": large}},
+			Stdin:         large,
+			Expected:      large,
+			Actual:        large,
+			InputFiles:    map[string]string{"input.txt": large},
+			ExpectedFiles: map[string]string{"output.txt": large},
+		}
+	}
+	data := marshalReport(&report)
+	if len(data) > maxPersistedReportBytes {
+		t.Fatalf("report exceeded limit: %d", len(data))
+	}
+	var decoded Report
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
 }
