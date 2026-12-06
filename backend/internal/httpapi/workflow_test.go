@@ -26,6 +26,53 @@ func workflowJSON[T any](t *testing.T, response *httptest.ResponseRecorder, stat
 	return result
 }
 
+func TestPlatformVisitHistoryUsesExistingSession(t *testing.T) {
+	h, _ := setup(t)
+	account, learner := student(t, h, "Посетитель Платформы", "ИСТОРИЯ", "")
+	teacher := staff(t, h, "teacher")
+	const path = "/api/auth/visit"
+	visit := fmt.Sprintf(`{"visit_id":%q}`, uuid.NewString())
+	for _, check := range []struct {
+		cookie *http.Cookie
+		status int
+	}{{nil, 401}, {teacher, 403}} {
+		if w := request(h, "POST", path, visit, check.cookie); w.Code != check.status {
+			t.Fatalf("visit without student access: %d %s", w.Code, w.Body)
+		}
+	}
+	if w := request(h, "POST", path, `{"visit_id":"invalid"}`, learner); w.Code != 400 {
+		t.Fatal("invalid visit accepted", w.Code)
+	}
+	for _, body := range []string{visit, visit, fmt.Sprintf(`{"visit_id":%q}`, uuid.NewString())} {
+		if w := request(h, "POST", path, body, learner); w.Code != 200 {
+			t.Fatalf("recording visit: %d %s", w.Code, w.Body)
+		}
+	}
+	journal := fmt.Sprintf("/api/teacher/login-events?student_id=%d", account.ID)
+	type events struct {
+		Events []struct {
+			Type      string `json:"event_type"`
+			CreatedAt string `json:"created_at"`
+			Group     string `json:"group_name"`
+		}
+	}
+	result := workflowJSON[events](t, request(h, "GET", journal, "", teacher), 200)
+	if len(result.Events) != 3 || result.Events[0].Type != "visit" || result.Events[1].Type != "visit" || result.Events[2].Type != "login" {
+		t.Fatalf("incorrect journal: %+v", result)
+	}
+	for _, event := range result.Events {
+		if event.Group != account.GroupName || event.CreatedAt == "" {
+			t.Fatalf("missing visit metadata: %+v", event)
+		}
+	}
+	me := workflowJSON[struct {
+		LastLoginAt string `json:"last_login_at"`
+	}](t, request(h, "GET", "/api/auth/me", "", learner), 200)
+	if me.LastLoginAt != account.LastLoginAt {
+		t.Fatal("a visit changed the last login time")
+	}
+}
+
 func TestSeparateRunAndSubmissionWithExecutionReport(t *testing.T) {
 	handler, db := setupWithSimilarity(t, &timedPilotExecutor{jobs: map[string]pilotExecution{}}, "", 4)
 	_, learner := student(t, handler, "Автор Программы", "РАБОТА", "")

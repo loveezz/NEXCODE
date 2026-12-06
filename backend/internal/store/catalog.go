@@ -12,10 +12,11 @@ var practiceData []byte
 
 func (s *Store) migrateCatalog() error {
 	for table, fields := range map[string]map[string]string{
-		"labs":        {"archived": "INTEGER NOT NULL DEFAULT 0", "catalog_key": "TEXT NOT NULL DEFAULT ''", "document_url": "TEXT NOT NULL DEFAULT ''", "group_id": "INTEGER REFERENCES groups(id)"},
-		"exercises":   {"kind": "TEXT NOT NULL DEFAULT 'python'", "catalog_key": "TEXT NOT NULL DEFAULT ''", "archived": "INTEGER NOT NULL DEFAULT 0"},
-		"submissions": {"manual_review_kind": "TEXT NOT NULL DEFAULT ''", "private_run": "INTEGER NOT NULL DEFAULT 0"},
-		"sessions":    {"last_seen_ms": "INTEGER NOT NULL DEFAULT 0"},
+		"labs":         {"archived": "INTEGER NOT NULL DEFAULT 0", "catalog_key": "TEXT NOT NULL DEFAULT ''", "document_url": "TEXT NOT NULL DEFAULT ''", "group_id": "INTEGER REFERENCES groups(id)"},
+		"exercises":    {"kind": "TEXT NOT NULL DEFAULT 'python'", "catalog_key": "TEXT NOT NULL DEFAULT ''", "archived": "INTEGER NOT NULL DEFAULT 0"},
+		"submissions":  {"manual_review_kind": "TEXT NOT NULL DEFAULT ''", "private_run": "INTEGER NOT NULL DEFAULT 0"},
+		"sessions":     {"last_seen_ms": "INTEGER NOT NULL DEFAULT 0"},
+		"login_events": {"visit_id": "TEXT"},
 	} {
 		rows, err := s.DB.Query("PRAGMA table_info(" + table + ")")
 		if err != nil {

@@ -31,6 +31,7 @@ export type LoginEvent = {
   ip: string;
   success: boolean;
   created_at: string;
+  event_type: "login" | "visit";
 };
 export type Lab = {
   id: number;

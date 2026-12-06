@@ -79,6 +79,7 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarit
 	})
 
 	m.HandleFunc("GET /api/auth/me", api.guard("student", func(w http.ResponseWriter, r *http.Request) { write(w, 200, user(r)) }))
+	m.HandleFunc("POST /api/auth/visit", api.guard("student", api.platformVisit))
 	m.HandleFunc("PUT /api/auth/password", api.guard("student", api.changePassword))
 	m.HandleFunc("POST /api/labs/{id}/clock", api.guard("student", api.labClock))
 	m.HandleFunc("GET /api/catalog", api.guard("student", api.catalog))

@@ -13,6 +13,7 @@ func (s *Store) migrateWorkflow() error {
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS login_events_visit ON login_events(user_id,visit_id) WHERE visit_id IS NOT NULL;
 		UPDATE submissions AS old SET status='superseded',report=json_set(old.report,'$.review','superseded')
 		WHERE old.status='review' AND json_extract(old.report,'$.review')='pending' AND EXISTS(
 			SELECT 1 FROM submissions newer WHERE newer.user_id=old.user_id AND newer.exercise_id=old.exercise_id AND newer.id>old.id
@@ -137,6 +138,17 @@ func (s *Store) TouchSession(ctx context.Context, session string) error {
 	now := time.Now()
 	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET last_seen_ms=? WHERE id=? AND expires>? AND last_seen_ms<?`,
 		now.UnixMilli(), session, now.Unix(), now.Add(-5*time.Second).UnixMilli())
+	return err
+}
+
+func (s *Store) RecordPlatformVisit(ctx context.Context, session, visitID, clientIP string) error {
+	now := time.Now().UTC()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO login_events(user_id,full_name,group_name,ip,success,reason,kind,created_at,visit_id)
+		SELECT u.id,u.full_name,u.group_name,?,1,'platform_visit','student',?,?
+		FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id=? AND s.kind='student' AND s.expires>? AND u.role='student' AND u.blocked=0
+		ON CONFLICT(user_id,visit_id) WHERE visit_id IS NOT NULL DO NOTHING`,
+		clientIP, now.Format(time.RFC3339Nano), visitID, session, now.Unix())
 	return err
 }
 

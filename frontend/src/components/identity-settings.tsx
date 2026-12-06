@@ -368,7 +368,7 @@ export default function IdentitySettings() {
                 Завершить сессии студента
               </Button>
             )}
-            <span>Успехи и отказы · последние 100 записей</span>
+            <span>Входы и посещения · последние 100 записей</span>
           </div>
           {events.isPending ? (
             <Loading />
@@ -376,7 +376,7 @@ export default function IdentitySettings() {
             <ErrorState error={events.error} retry={() => events.refetch()} />
           ) : !events.data?.events.length ? (
             <Empty title="Записей пока нет">
-              Здесь появятся время, ФИО, группа, IP и результат входа.
+              Здесь появятся входы и посещения студентов.
             </Empty>
           ) : (
             <div className="table-wrap">
@@ -387,7 +387,7 @@ export default function IdentitySettings() {
                     <th>ФИО</th>
                     <th>Группа</th>
                     <th>IP</th>
-                    <th>Результат</th>
+                    <th>Событие</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -401,7 +401,11 @@ export default function IdentitySettings() {
                         <span
                           className={`status ${e.success ? "status-passed" : "status-failed"}`}
                         >
-                          {e.success ? "Успех" : "Отказ"}
+                          {e.event_type === "visit"
+                            ? "Посещение"
+                            : e.success
+                              ? "Успех"
+                              : "Отказ"}
                         </span>
                       </td>
                     </tr>
@@ -619,8 +623,8 @@ export default function IdentitySettings() {
             <h2>Завершить ученические сессии?</h2>
             <p>
               {clear.group ? `Группа ${clear.group.name}` : "Выбранный студент"}{" "}
-              войдёт заново со своим логином и паролем.
-              Черновики и история сохранятся.
+              войдёт заново со своим логином и паролем. Черновики и история
+              сохранятся.
             </p>
             {error && (
               <div className="form-error" role="alert">

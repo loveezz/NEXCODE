@@ -465,6 +465,27 @@ test("teacher: semester date, group roster, namesakes, multiple devices and sess
       first.getByRole("heading", { name: /Привет, ИВАНОВ/ }),
     ).toBeVisible();
     const identityOne = await (await one.request.get("/api/auth/me")).json();
+    const visitCount = async () => {
+      const { events } = await (
+        await page.request.get(
+          "/api/teacher/login-events?student_id=" + identityOne.id,
+        )
+      ).json();
+      return events.filter(
+        (event: { event_type: string }) => event.event_type === "visit",
+      ).length;
+    };
+    await first.bringToFront();
+    await expect.poll(visitCount).toBe(1);
+    await first.reload();
+    await expect.poll(visitCount).toBe(2);
+    expect(
+      (await (await one.request.get("/api/auth/me")).json()).last_login_at,
+    ).toBe(identityOne.last_login_at);
+    await first
+      .getByRole("link", { name: "Лабораторные", exact: true })
+      .click();
+    expect(await visitCount()).toBe(2);
     expect(
       (
         await one.request.put("/api/exercises/1/draft", {
@@ -525,6 +546,9 @@ test("teacher: semester date, group roster, namesakes, multiple devices and sess
       .getByRole("combobox", { name: "Группа в журнале", exact: true })
       .selectOption(group);
     await expect(page.getByText("Отказ", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText("Посещение", { exact: true }).first(),
+    ).toBeVisible();
     await expect(
       page.getByText("Успех", { exact: true }).first(),
     ).toBeVisible();

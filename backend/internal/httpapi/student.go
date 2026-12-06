@@ -11,6 +11,34 @@ import (
 	"github.com/google/uuid"
 )
 
+func (a *API) platformVisit(w http.ResponseWriter, r *http.Request) {
+	u := user(r)
+	if u.Role != "student" {
+		fail(w, 403, "Доступно только учащимся")
+		return
+	}
+	var v struct {
+		VisitID string `json:"visit_id"`
+	}
+	if !decode(w, r, &v) {
+		return
+	}
+	visitID, err := uuid.Parse(v.VisitID)
+	if err != nil || visitID.Version() != 4 || visitID.String() != v.VisitID {
+		fail(w, 400, "Некорректный идентификатор посещения")
+		return
+	}
+	if !a.allow("platform-visit:"+u.Login, 30, time.Minute) {
+		fail(w, 429, "Слишком много запросов посещений")
+		return
+	}
+	if err := a.Store.RecordPlatformVisit(r.Context(), session(r), v.VisitID, a.clientIP(r)); err != nil {
+		fail(w, 500, "Не удалось записать посещение")
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+
 func (a *API) changePassword(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
 	if u.Role != "student" {

@@ -27,6 +27,7 @@ import type { User } from "@/lib/types";
 import { useTheme } from "./providers";
 import { ErrorState, Loading } from "./common";
 import { isPreview } from "@/lib/runtime";
+import { randomBrowserUUID } from "@/lib/utils";
 export function useUser() {
   return useQuery({
     queryKey: ["me"],
@@ -49,6 +50,33 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const client = useQueryClient();
   const theme = useTheme();
   const [search, setSearch] = useState("");
+  const [visitID, setVisitID] = useState("");
+  const trackVisit = user?.role === "student" && !isPreview;
+  useEffect(() => {
+    if (!trackVisit || visitID) return;
+    const begin = () => {
+      if (document.visibilityState === "visible")
+        setVisitID((current) => current || randomBrowserUUID());
+    };
+    document.addEventListener("visibilitychange", begin);
+    begin();
+    return () => document.removeEventListener("visibilitychange", begin);
+  }, [trackVisit, visitID]);
+  useQuery({
+    queryKey: ["platform-visit", user?.id, visitID],
+    queryFn: () =>
+      api("/auth/visit", {
+        method: "POST",
+        body: JSON.stringify({ visit_id: visitID }),
+        keepalive: true,
+      }),
+    enabled: trackVisit && !!visitID,
+    staleTime: Infinity,
+    retry: (count, error) =>
+      count < 2 &&
+      error instanceof ApiError &&
+      (error.status === 0 || error.status >= 500),
+  });
   useEffect(() => {
     if (error instanceof ApiError && error.status === 401) {
       client.clear();

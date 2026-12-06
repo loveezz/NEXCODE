@@ -324,7 +324,8 @@ func (a *API) clearSessions(w http.ResponseWriter, query string, arg any) {
 	write(w, 200, map[string]int64{"cleared": n})
 }
 func (a *API) loginEvents(w http.ResponseWriter, r *http.Request) {
-	query := `SELECT id,user_id,full_name,group_name,ip,success,created_at FROM login_events WHERE kind='student'`
+	query := `SELECT id,user_id,full_name,group_name,ip,success,created_at,
+		CASE WHEN reason='platform_visit' THEN 'visit' ELSE 'login' END FROM login_events WHERE kind='student'`
 	args := []any{}
 	params := r.URL.Query()
 	if group := params.Get("group"); group != "" {
@@ -374,15 +375,20 @@ func (a *API) loginEvents(w http.ResponseWriter, r *http.Request) {
 		IP        string `json:"ip"`
 		Success   bool   `json:"success"`
 		CreatedAt string `json:"created_at"`
+		EventType string `json:"event_type"`
 	}
 	out := []event{}
 	for rows.Next() {
 		var e event
-		if err = rows.Scan(&e.ID, &e.UserID, &e.FullName, &e.GroupName, &e.IP, &e.Success, &e.CreatedAt); err != nil {
+		if err = rows.Scan(&e.ID, &e.UserID, &e.FullName, &e.GroupName, &e.IP, &e.Success, &e.CreatedAt, &e.EventType); err != nil {
 			fail(w, 500, "Ошибка чтения журнала")
 			return
 		}
 		out = append(out, e)
+	}
+	if err = rows.Err(); err != nil {
+		fail(w, 500, "Ошибка чтения журнала")
+		return
 	}
 	var next int64
 	if len(out) > 100 {
