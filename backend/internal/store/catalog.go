@@ -16,7 +16,7 @@ func (s *Store) migrateCatalog() error {
 		"exercises":    {"kind": "TEXT NOT NULL DEFAULT 'python'", "catalog_key": "TEXT NOT NULL DEFAULT ''", "archived": "INTEGER NOT NULL DEFAULT 0"},
 		"submissions":  {"manual_review_kind": "TEXT NOT NULL DEFAULT ''", "private_run": "INTEGER NOT NULL DEFAULT 0"},
 		"sessions":     {"last_seen_ms": "INTEGER NOT NULL DEFAULT 0"},
-		"login_events": {"visit_id": "TEXT"},
+		"login_events": {"visit_id": "TEXT", "exercise_title": "TEXT", "submission_id": "INTEGER"},
 	} {
 		rows, err := s.DB.Query("PRAGMA table_info(" + table + ")")
 		if err != nil {

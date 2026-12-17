@@ -253,6 +253,12 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	elapsed, err := store.SubmissionTime(ctx, tx, uid, e.LabID, e.ID, session(r), time.Now())
+	if err != nil {
+		fail(w, 500, "Не удалось сохранить время выполнения задания")
+		return
+	}
+	report["exercise_elapsed_ms"] = elapsed
 	report["review"] = "pending"
 	raw, _ := json.Marshal(report)
 	if !checkStorageQuota(w, r, tx, uid, len(code)+len(imageData)+len(raw)) {
@@ -265,6 +271,12 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid, _ := res.LastInsertId()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO login_events(user_id,full_name,group_name,ip,success,reason,kind,created_at,exercise_title,submission_id)
+		SELECT id,full_name,group_name,?,1,'submit','student',?,?,? FROM users WHERE id=? AND role='student'`,
+		a.clientIP(r), store.Now(), e.Title, sid, uid); err != nil {
+		fail(w, 500, "Не удалось записать отправку")
+		return
+	}
 	if imageData != nil {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO submission_images(submission_id,content_type,image) VALUES(?,?,?)`, sid, contentType, imageData); err != nil {
 			fail(w, 500, "Не удалось сохранить изображение")

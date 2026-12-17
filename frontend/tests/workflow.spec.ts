@@ -548,7 +548,7 @@ test("teacher: semester date, group roster, namesakes, multiple devices and sess
       (await (await one.request.get("/api/exercises/1/draft")).json()).code,
     ).toContain("saved on device one");
     await page
-      .getByRole("button", { name: "Журнал входов", exact: true })
+      .getByRole("button", { name: "Журнал действий", exact: true })
       .click();
     await page
       .getByRole("combobox", { name: "Группа в журнале", exact: true })
@@ -703,6 +703,9 @@ test("student and teacher review an image with separate exercise clocks", async 
     const second = await resent;
     expect(second.status()).toBe(202);
     await teacher.goto("/history?id=" + (await second.json()).id);
+    const snapshot = teacher.getByText(/Время на момент отправки ·/);
+    await expect(snapshot).toBeVisible();
+    const submittedTime = (await snapshot.innerText()).split(" · ")[1];
     await teacher.getByRole("button", { name: "Зачесть" }).click();
     await expect(teacher.getByText("Оценка 4 из 5")).toBeVisible();
     await teacher.getByRole("button", { name: "Закрыть", exact: true }).click();
@@ -718,14 +721,38 @@ test("student and teacher review an image with separate exercise clocks", async 
     const taskProgress = teacher
       .locator(".student-exercises > div")
       .filter({ hasText: exercise.title });
-    await expect(taskProgress.locator(".mono")).not.toHaveText("00:00:00");
+    await expect(
+      taskProgress.getByText(/Текущее время/).locator(".mono"),
+    ).not.toHaveText("00:00:00");
+    await expect(
+      taskProgress.getByText(/При сдаче/).locator(".mono"),
+    ).toHaveText(submittedTime);
+    await teacher.getByRole("link", { name: "Журнал действий" }).click();
+    await expect(
+      teacher.getByText("Отправлено на проверку", { exact: true }),
+    ).toHaveCount(2);
+    await expect(teacher.getByText("Открыто задание").first()).toBeVisible();
+    await teacher.locator(".journal-exercise a").first().click();
+    await expect(teacher.getByText(/Время на момент отправки ·/)).toContainText(
+      submittedTime,
+    );
+    await page.reload();
+    await expect(page.getByLabel("Статус проверки")).toContainText(
+      "Оценка 4 из 5",
+    );
+    const online = async () => {
+      const response = await teacher.request.get("/api/teacher/students", {
+        params: { group },
+      });
+      return (await response.json())[0].online;
+    };
+    await page.bringToFront();
+    await expect.poll(online).toBe(true);
+    await page.close();
+    await expect.poll(online).toBe(false);
   } finally {
     await staff.close();
   }
-  await page.reload();
-  await expect(page.getByLabel("Статус проверки")).toContainText(
-    "Оценка 4 из 5",
-  );
 });
 
 test("staff catalog and administration still work", async ({ page }) => {

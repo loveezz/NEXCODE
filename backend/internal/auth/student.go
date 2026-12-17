@@ -13,7 +13,7 @@ import (
 
 var studentDummyHash, _ = store.StudentPasswordHash("nexcode-student-timing-placeholder")
 
-func (s *Service) StudentLogin(w http.ResponseWriter, login, password, ip string) (store.User, error) {
+func (s *Service) StudentLogin(w http.ResponseWriter, login, password, ip, previous string) (store.User, error) {
 	var uid int64
 	var hash string
 	err := s.Store.DB.QueryRow(`SELECT c.user_id,c.password_hash FROM student_credentials c JOIN users u ON u.id=c.user_id
@@ -41,7 +41,7 @@ func (s *Service) StudentLogin(w http.ResponseWriter, login, password, ip string
 	if !valid {
 		return store.User{}, ErrDenied
 	}
-	sid, expiry, err := s.issueTx(tx, uid, "student", ip)
+	sid, expiry, err := s.issueTx(tx, uid, "student", ip, previous)
 	if err != nil {
 		return store.User{}, err
 	}

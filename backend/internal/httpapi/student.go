@@ -11,6 +11,37 @@ import (
 	"github.com/google/uuid"
 )
 
+func (a *API) presence(w http.ResponseWriter, r *http.Request) {
+	u := user(r)
+	if u.Role != "student" {
+		fail(w, 403, "Доступно только учащимся")
+		return
+	}
+	var v struct {
+		Tab     string `json:"tab"`
+		UserID  int64  `json:"user_id"`
+		Seq     int64  `json:"seq"`
+		Visible *bool  `json:"visible"`
+	}
+	if !decode(w, r, &v) {
+		return
+	}
+	tab, err := uuid.Parse(v.Tab)
+	if err != nil || tab.Version() != 4 || tab.String() != v.Tab || v.Seq < 1 || v.Visible == nil || v.UserID != u.ID {
+		fail(w, 400, "Некорректный сигнал присутствия")
+		return
+	}
+	if !a.allow("presence:"+session(r), 120, time.Minute) {
+		fail(w, 429, "Слишком много сигналов присутствия")
+		return
+	}
+	if err := a.Store.SetPresence(r.Context(), session(r), v.Tab, v.Seq, *v.Visible, time.Now()); err != nil {
+		fail(w, 500, "Не удалось обновить присутствие")
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+
 func (a *API) platformVisit(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
 	if u.Role != "student" {
@@ -150,7 +181,7 @@ func (a *API) labClock(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "Слишком много запросов таймера")
 		return
 	}
-	clock, err := a.Store.TickLab(r.Context(), u.ID, id(r), v.ExerciseID, session(r), v.Tab, *v.Visible, time.Now())
+	clock, err := a.Store.TickLab(r.Context(), u.ID, id(r), v.ExerciseID, session(r), v.Tab, a.clientIP(r), *v.Visible, time.Now())
 	if errors.Is(err, store.ErrInactiveSession) {
 		fail(w, 401, "Войдите в аккаунт")
 		return

@@ -80,11 +80,12 @@ type SubmissionPage struct {
 }
 
 type ExerciseProgress struct {
-	ID        int64
-	LabID     int64
-	Title     string
-	Status    string
-	ElapsedMS int64
+	ID          int64
+	LabID       int64
+	Title       string
+	Status      string
+	ElapsedMS   int64
+	SubmittedMS *int64
 }
 
 // GroupAccess is used with lab alias l and the requesting account ID.
@@ -195,7 +196,7 @@ func (s *Store) StudentProgress() (map[int64][]ExerciseProgress, error) {
 			1 AS started
 		FROM submissions GROUP BY user_id,exercise_id
 	), latest_check AS (
-		SELECT s.user_id,s.exercise_id,s.status FROM submissions s
+		SELECT s.user_id,s.exercise_id,s.status,json_extract(s.report,'$.exercise_elapsed_ms') AS elapsed_ms FROM submissions s
 		JOIN (SELECT user_id,exercise_id,MAX(id) AS id FROM submissions WHERE (mode='review' OR (mode='check' AND json_extract(report,'$.review') IS NOT NULL)) GROUP BY user_id,exercise_id) latest ON latest.id=s.id
 	), draft_progress AS (
 		SELECT user_id,exercise_id,1 AS started FROM drafts GROUP BY user_id,exercise_id
@@ -205,7 +206,7 @@ func (s *Store) StudentProgress() (map[int64][]ExerciseProgress, error) {
 		WHEN COALESCE(p.clean,0)=1 THEN 'passed'
 		WHEN COALESCE(p.passed,0)=1 THEN 'warnings'
 		WHEN COALESCE(p.started,0)=1 OR COALESCE(d.started,0)=1 OR v.exercise_id IS NOT NULL THEN 'in_progress'
-		ELSE 'not_started' END,COALESCE(v.elapsed_ms,0)
+		ELSE 'not_started' END,COALESCE(v.elapsed_ms,0),latest.elapsed_ms
 	FROM users u CROSS JOIN exercises e JOIN labs l ON l.id=e.lab_id
 	LEFT JOIN submission_progress p ON p.user_id=u.id AND p.exercise_id=e.id
 	LEFT JOIN latest_check latest ON latest.user_id=u.id AND latest.exercise_id=e.id
@@ -221,7 +222,7 @@ func (s *Store) StudentProgress() (map[int64][]ExerciseProgress, error) {
 	for rows.Next() {
 		var uid int64
 		var e ExerciseProgress
-		if err = rows.Scan(&uid, &e.ID, &e.LabID, &e.Title, &e.Status, &e.ElapsedMS); err != nil {
+		if err = rows.Scan(&uid, &e.ID, &e.LabID, &e.Title, &e.Status, &e.ElapsedMS, &e.SubmittedMS); err != nil {
 			return nil, err
 		}
 		out[uid] = append(out[uid], e)

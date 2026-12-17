@@ -30,6 +30,12 @@ func (s *Store) migrateWorkflow() error {
 			content_type TEXT NOT NULL,
 			image BLOB NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS presence_tabs(
+			session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			tab TEXT NOT NULL, seq INTEGER NOT NULL, visible INTEGER NOT NULL, seen_ms INTEGER NOT NULL,
+			PRIMARY KEY(session_id,tab)
+		);
+		CREATE INDEX IF NOT EXISTS presence_seen ON presence_tabs(seen_ms);
 		CREATE TABLE IF NOT EXISTS lab_time(
 			user_id INTEGER NOT NULL REFERENCES users(id),
 			lab_id INTEGER NOT NULL REFERENCES labs(id) ON DELETE CASCADE,
@@ -88,7 +94,7 @@ func (s *Store) migrateWorkflow() error {
 }
 
 const LabLease = 15 * time.Second
-const PresenceWindow = 45 * time.Second
+const PresenceWindow = 15 * time.Second
 
 type LabClock struct {
 	ElapsedMS int64 `json:"elapsed_ms"`
@@ -98,7 +104,7 @@ type LabClock struct {
 var ErrInactiveSession = errors.New("inactive student session")
 var ErrUnavailableLab = errors.New("lab unavailable")
 
-func (s *Store) TickLab(ctx context.Context, uid, lab, exercise int64, session, tab string, visible bool, now time.Time) (LabClock, error) {
+func (s *Store) TickLab(ctx context.Context, uid, lab, exercise int64, session, tab, ip string, visible bool, now time.Time) (LabClock, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return LabClock{}, err
@@ -127,6 +133,14 @@ func (s *Store) TickLab(ctx context.Context, uid, lab, exercise int64, session, 
 			return LabClock{}, err
 		}
 		if exercise > 0 {
+			// Each mounted exercise clock has a unique tab ID. Heartbeats reuse it.
+			if _, err = tx.ExecContext(ctx, `INSERT INTO login_events(user_id,full_name,group_name,ip,success,reason,kind,created_at,visit_id,exercise_title)
+				SELECT u.id,u.full_name,u.group_name,?,1,'exercise_open','student',?,?,e.title
+				FROM users u JOIN exercises e ON e.id=? WHERE u.id=?
+				ON CONFLICT(user_id,visit_id) WHERE visit_id IS NOT NULL DO NOTHING`,
+				ip, now.UTC().Format(time.RFC3339Nano), "exercise:"+tab, exercise, uid); err != nil {
+				return LabClock{}, err
+			}
 			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO exercise_visits(user_id,exercise_id,started_at) VALUES(?,?,?)`, uid, exercise, now.UTC().Format(time.RFC3339Nano)); err != nil {
 				return LabClock{}, err
 			}
@@ -165,10 +179,33 @@ func (s *Store) TickLab(ctx context.Context, uid, lab, exercise int64, session, 
 	return clock, tx.Commit()
 }
 
-func (s *Store) TouchSession(ctx context.Context, session string) error {
-	now := time.Now()
-	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET last_seen_ms=? WHERE id=? AND expires>? AND last_seen_ms<?`,
-		now.UnixMilli(), session, now.Unix(), now.Add(-5*time.Second).UnixMilli())
+// SubmissionTime credits the active interval since the last heartbeat in the
+// submission transaction. The usual trigger also updates the exercise total.
+func SubmissionTime(ctx context.Context, tx *sql.Tx, uid, lab, exercise int64, session string, now time.Time) (*int64, error) {
+	ms := now.UnixMilli()
+	_, err := tx.ExecContext(ctx, `UPDATE lab_time SET
+		elapsed_ms=elapsed_ms+(?-last_tick_ms), last_tick_ms=?
+		WHERE user_id=? AND lab_id=? AND owner_exercise_id=? AND owner_session=?
+			AND ?-last_tick_ms BETWEEN 0 AND ?`,
+		ms, ms, uid, lab, exercise, session, ms, LabLease.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	var elapsed *int64
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT elapsed_ms FROM exercise_visits
+		WHERE user_id=? AND exercise_id=?)`, uid, exercise).Scan(&elapsed)
+	return elapsed, err
+}
+
+// Retain hidden tabs briefly so a delayed heartbeat cannot undo a newer pagehide.
+func (s *Store) SetPresence(ctx context.Context, session, tab string, seq int64, visible bool, now time.Time) error {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM presence_tabs WHERE seen_ms<?`, now.Add(-time.Minute).UnixMilli()); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO presence_tabs(session_id,tab,seq,visible,seen_ms)
+		SELECT id,?,?,?,? FROM sessions WHERE id=? AND kind='student' AND expires>?
+		ON CONFLICT(session_id,tab) DO UPDATE SET seq=excluded.seq,visible=excluded.visible,seen_ms=excluded.seen_ms
+		WHERE excluded.seq>presence_tabs.seq`, tab, seq, visible, now.UnixMilli(), session, now.Unix())
 	return err
 }
 
@@ -216,7 +253,8 @@ func (s *Store) StudentActivity() (map[int64][]LabTime, map[int64]bool, error) {
 	if err = rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	rows, err = s.DB.Query(`SELECT DISTINCT user_id FROM sessions WHERE kind='student' AND expires>? AND last_seen_ms>=?`,
+	rows, err = s.DB.Query(`SELECT DISTINCT s.user_id FROM presence_tabs p JOIN sessions s ON s.id=p.session_id
+		WHERE s.kind='student' AND s.expires>? AND p.visible=1 AND p.seen_ms>?`,
 		now.Unix(), now.Add(-PresenceWindow).UnixMilli())
 	if err != nil {
 		return nil, nil, err

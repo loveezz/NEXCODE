@@ -69,7 +69,7 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarit
 	m.HandleFunc("POST /api/auth/login", api.studentLogin)
 	m.HandleFunc("POST /api/auth/staff/login", api.staffLogin)
 	m.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		if err := a.Logout(w, r); err != nil {
+		if err := a.Logout(w, r, api.clientIP(r)); err != nil {
 			fail(w, 503, "Не удалось завершить сессию. Повторите попытку")
 			return
 		}
@@ -77,6 +77,7 @@ func New(s *store.Store, a *auth.Service, q *engine.Queue, url string, similarit
 	})
 
 	m.HandleFunc("GET /api/auth/me", api.guard("student", func(w http.ResponseWriter, r *http.Request) { write(w, 200, user(r)) }))
+	m.HandleFunc("POST /api/auth/presence", api.guard("student", api.presence))
 	m.HandleFunc("POST /api/auth/visit", api.guard("student", api.platformVisit))
 	m.HandleFunc("PUT /api/auth/password", api.guard("student", api.changePassword))
 	m.HandleFunc("POST /api/labs/{id}/clock", api.guard("student", api.labClock))
@@ -168,12 +169,8 @@ func (a *API) guard(role string, h http.HandlerFunc) http.HandlerFunc {
 			fail(w, 403, "Недостаточно прав")
 			return
 		}
-		a.Auth.Refresh(w, sessionID)
-		if u.Role == "student" {
-			if err := a.Store.TouchSession(r.Context(), sessionID); err != nil {
-				fail(w, 503, "Не удалось обновить сессию")
-				return
-			}
+		if r.URL.Path == "/api/auth/me" {
+			a.Auth.Refresh(w, sessionID)
 		}
 		ctx := context.WithValue(r.Context(), sessionKey{}, sessionID)
 		h(w, r.WithContext(context.WithValue(ctx, userKey{}, u)))
@@ -455,7 +452,7 @@ func (a *API) students(w http.ResponseWriter, r *http.Request) {
 		progress := []map[string]any{}
 		solved := 0
 		for _, e := range es {
-			progress = append(progress, map[string]any{"exercise_id": e.ID, "title": e.Title, "status": e.Status, "elapsed_ms": e.ElapsedMS})
+			progress = append(progress, map[string]any{"exercise_id": e.ID, "title": e.Title, "status": e.Status, "elapsed_ms": e.ElapsedMS, "submitted_elapsed_ms": e.SubmittedMS})
 			if e.Status == "passed" || e.Status == "warnings" {
 				solved++
 			}

@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,11 +14,22 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api, send, date } from "@/lib/api";
+import { api, send } from "@/lib/api";
 import type { LoginEvent, LoginOptions, StudentGroup } from "@/lib/types";
 import { useUser } from "./shell";
 import { Button } from "./ui/button";
 import { Empty, ErrorState, Loading } from "./common";
+const journalTime = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+const actionLabels = {
+  visit: "Посещение",
+  exercise_open: "Открыто задание",
+  submit: "Отправлено на проверку",
+  logout: "Выход",
+  switch: "Смена аккаунта",
+};
 type Invite = { id?: number; full_name: string; code: string; login?: string };
 export default function IdentitySettings() {
   const { data: user } = useUser();
@@ -199,7 +211,7 @@ export default function IdentitySettings() {
       <div className="history-filters">
         {[
           ["settings", "Настройки и группы"],
-          ["journal", "Журнал входов"],
+          ["journal", "Журнал действий"],
         ].map(([v, label]) => (
           <button
             className={tab === v ? "selected" : ""}
@@ -368,7 +380,7 @@ export default function IdentitySettings() {
                 Завершить сессии студента
               </Button>
             )}
-            <span>Входы и посещения · последние 100 записей</span>
+            <span>Действия студентов · до 100 записей на странице</span>
           </div>
           {events.isPending ? (
             <Loading />
@@ -376,7 +388,7 @@ export default function IdentitySettings() {
             <ErrorState error={events.error} retry={() => events.refetch()} />
           ) : !events.data?.events.length ? (
             <Empty title="Записей пока нет">
-              Здесь появятся входы и посещения студентов.
+              Здесь появятся входы, посещения и действия с заданиями.
             </Empty>
           ) : (
             <div className="table-wrap">
@@ -388,12 +400,15 @@ export default function IdentitySettings() {
                     <th>Группа</th>
                     <th>IP</th>
                     <th>Событие</th>
+                    <th>Задание</th>
                   </tr>
                 </thead>
                 <tbody>
                   {events.data.events.map((e) => (
                     <tr key={e.id}>
-                      <td className="muted">{date(e.created_at, true)}</td>
+                      <td className="muted">
+                        {journalTime.format(new Date(e.created_at))}
+                      </td>
                       <td>{e.full_name || "—"}</td>
                       <td>{e.group_name || "—"}</td>
                       <td className="mono muted">{e.ip}</td>
@@ -401,12 +416,24 @@ export default function IdentitySettings() {
                         <span
                           className={`status ${e.success ? "status-passed" : "status-failed"}`}
                         >
-                          {e.event_type === "visit"
-                            ? "Посещение"
-                            : e.success
+                          {e.event_type === "login"
+                            ? e.success
                               ? "Успех"
-                              : "Отказ"}
+                              : "Отказ"
+                            : actionLabels[e.event_type]}
                         </span>
+                      </td>
+                      <td className="journal-exercise">
+                        {e.submission_id ? (
+                          <Link
+                            className="text-link"
+                            href={`/history?id=${e.submission_id}`}
+                          >
+                            #{e.submission_id} · {e.exercise_title}
+                          </Link>
+                        ) : (
+                          e.exercise_title || "—"
+                        )}
                       </td>
                     </tr>
                   ))}

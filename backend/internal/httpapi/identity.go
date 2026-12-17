@@ -34,7 +34,7 @@ func (a *API) studentLogin(w http.ResponseWriter, r *http.Request) {
 		studentLoginLimited(w)
 		return
 	}
-	u, err := a.Auth.StudentLogin(w, login, v.Password, clientIP)
+	u, err := a.Auth.StudentLogin(w, login, v.Password, clientIP, auth.SessionCookie(r))
 	if errors.Is(err, auth.ErrDenied) {
 		a.Auth.StudentDenied(login, clientIP)
 		fail(w, 401, "Не удалось войти. Проверьте логин и пароль.")
@@ -80,7 +80,7 @@ func (a *API) staffLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "Не удалось войти. Проверьте логин и пароль.")
 		return
 	}
-	u, err := a.Auth.StaffLogin(w, login, v.Password, clientIP)
+	u, err := a.Auth.StaffLogin(w, login, v.Password, clientIP, auth.SessionCookie(r))
 	if err != nil {
 		a.Auth.Denied(shortText(v.Login, 100), "", clientIP, "denied", "staff")
 		if errors.Is(err, auth.ErrDenied) {
@@ -325,7 +325,9 @@ func (a *API) clearSessions(w http.ResponseWriter, query string, arg any) {
 }
 func (a *API) loginEvents(w http.ResponseWriter, r *http.Request) {
 	query := `SELECT id,user_id,full_name,group_name,ip,success,created_at,
-		CASE WHEN reason='platform_visit' THEN 'visit' ELSE 'login' END FROM login_events WHERE kind='student'`
+		CASE WHEN reason='platform_visit' THEN 'visit'
+			WHEN reason IN ('exercise_open','submit','logout','switch') THEN reason ELSE 'login' END,
+		COALESCE(exercise_title,''),submission_id FROM login_events WHERE kind='student'`
 	args := []any{}
 	params := r.URL.Query()
 	if group := params.Get("group"); group != "" {
@@ -368,19 +370,21 @@ func (a *API) loginEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type event struct {
-		ID        int64  `json:"id"`
-		UserID    *int64 `json:"user_id"`
-		FullName  string `json:"full_name"`
-		GroupName string `json:"group_name"`
-		IP        string `json:"ip"`
-		Success   bool   `json:"success"`
-		CreatedAt string `json:"created_at"`
-		EventType string `json:"event_type"`
+		ID            int64  `json:"id"`
+		UserID        *int64 `json:"user_id"`
+		FullName      string `json:"full_name"`
+		GroupName     string `json:"group_name"`
+		IP            string `json:"ip"`
+		Success       bool   `json:"success"`
+		CreatedAt     string `json:"created_at"`
+		EventType     string `json:"event_type"`
+		ExerciseTitle string `json:"exercise_title,omitempty"`
+		SubmissionID  *int64 `json:"submission_id,omitempty"`
 	}
 	out := []event{}
 	for rows.Next() {
 		var e event
-		if err = rows.Scan(&e.ID, &e.UserID, &e.FullName, &e.GroupName, &e.IP, &e.Success, &e.CreatedAt, &e.EventType); err != nil {
+		if err = rows.Scan(&e.ID, &e.UserID, &e.FullName, &e.GroupName, &e.IP, &e.Success, &e.CreatedAt, &e.EventType, &e.ExerciseTitle, &e.SubmissionID); err != nil {
 			fail(w, 500, "Ошибка чтения журнала")
 			return
 		}

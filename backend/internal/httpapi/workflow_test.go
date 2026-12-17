@@ -243,6 +243,10 @@ func TestGroupAuthorizationPasswordsAndPresence(t *testing.T) {
 	if w := request(h, "POST", clock, heartbeat[:len(heartbeat)-1]+`,"elapsed_ms":1000000}`, learner); w.Code != 400 {
 		t.Fatal("client changed timer", w.Code)
 	}
+	pulse := fmt.Sprintf(`{"tab":%q,"user_id":%d,"visible":true,"seq":1}`, uuid.NewString(), account.ID)
+	if w := request(h, "POST", "/api/auth/presence", pulse, learner); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
 	type studentStatus struct {
 		User     struct{ ID int64 }
 		Online   bool
@@ -252,7 +256,7 @@ func TestGroupAuthorizationPasswordsAndPresence(t *testing.T) {
 		}
 	}
 	list := workflowJSON[[]studentStatus](t, request(h, "GET", "/api/teacher/students", "", teacher), 200)
-	if len(list) != 2 || list[0].User.ID != other.ID || !list[1].Online {
+	if len(list) != 2 || list[0].User.ID != other.ID || list[0].Online || !list[1].Online {
 		t.Fatalf("attendance order or presence: %+v", list)
 	}
 	seen := false
@@ -316,5 +320,137 @@ func TestGroupAuthorizationPasswordsAndPresence(t *testing.T) {
 	moved, _ = loginStudent(t, h, account.Login, account.Login)
 	if !moved.InitialPassword {
 		t.Fatal("missing initial password prompt")
+	}
+}
+
+func TestVisibleTabsAndSessionReplacement(t *testing.T) {
+	h, db := setup(t)
+	a, c := student(t, h, "Тест Первый", "384", "")
+	b, _ := student(t, h, "Тест Второй", "384", "")
+	_, device := loginStudent(t, h, a.Login, a.Login)
+	teacher := staff(t, h, "teacher")
+	tab, other := uuid.NewString(), uuid.NewString()
+	pulse := func(cookie *http.Cookie, tab string, seq int, visible bool, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"tab":%q,"user_id":%d,"visible":%t,"seq":%d}`, tab, a.ID, visible, seq)
+		if w := request(h, "POST", "/api/auth/presence", body, cookie); w.Code != status {
+			t.Fatalf("presence %d %s", w.Code, w.Body)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		_, online, err := db.StudentActivity()
+		if err != nil || online[a.ID] != want {
+			t.Fatalf("online=%v, expected %v, error %v", online, want, err)
+		}
+	}
+	check(false)
+	pulse(teacher, tab, 1, true, 403)
+	pulse(c, tab, 1, true, 200)
+	pulse(c, other, 1, true, 200)
+	pulse(c, tab, 3, false, 200)
+	check(true)
+	pulse(c, other, 2, false, 200)
+	pulse(c, tab, 2, true, 200)
+	check(false)
+	pulse(c, tab, 4, true, 200)
+	if _, err := db.DB.Exec("UPDATE presence_tabs SET seen_ms=seen_ms-16000"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	pulse(c, tab, 5, true, 200)
+	if w := request(h, "POST", "/api/auth/login", credentials(b.Login, "wrong"), c); w.Code != 401 {
+		t.Fatal(w.Body)
+	}
+	check(true)
+	if w := request(h, "POST", "/api/auth/login", credentials(b.Login, b.Login), c); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	check(false)
+	pulse(c, tab, 6, true, 401)
+	pulse(device, other, 1, true, 200)
+	check(true)
+	if w := request(h, "POST", "/api/auth/logout", "{}", device); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	check(false)
+	journal := workflowJSON[struct {
+		Events []struct {
+			Type string `json:"event_type"`
+		}
+	}](t, request(h, "GET", fmt.Sprintf("/api/teacher/login-events?student_id=%d", a.ID), "", teacher), 200)
+	if len(journal.Events) != 4 || journal.Events[0].Type != "logout" || journal.Events[1].Type != "switch" {
+		t.Fatalf("session events: %+v", journal)
+	}
+}
+
+func TestExerciseSubmissionTimeAndJournal(t *testing.T) {
+	h, db := setup(t)
+	a, c := student(t, h, "Тест Сдачи", "384", "")
+	teacher := staff(t, h, "teacher")
+	eid := exerciseOfKind(t, db, "written")
+	e, err := db.Exercise(eid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := fmt.Sprintf(`{"tab":%q,"exercise_id":%d,"visible":true}`, uuid.NewString(), eid)
+	for range 2 {
+		if w := request(h, "POST", fmt.Sprintf("/api/labs/%d/clock", e.LabID), heartbeat, c); w.Code != 200 {
+			t.Fatal(w.Body)
+		}
+	}
+	if _, err = db.DB.Exec("UPDATE lab_time SET last_tick_ms=last_tick_ms-3200"); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(answer string) int64 {
+		t.Helper()
+		return workflowJSON[struct{ ID int64 }](t, request(h, "POST", fmt.Sprintf("/api/exercises/%d/submit", eid), fmt.Sprintf(`{"code":%q}`, answer), c), 202).ID
+	}
+	read := func(id int64) int64 {
+		t.Helper()
+		data := workflowJSON[struct {
+			Report struct {
+				Elapsed int64 `json:"exercise_elapsed_ms"`
+			}
+		}](t, request(h, "GET", fmt.Sprintf("/api/submissions/%d", id), "", teacher), 200)
+		return data.Report.Elapsed
+	}
+	first := submit("Ответ")
+	initial := read(first)
+	if initial < 3200 {
+		t.Fatal("last active interval was lost", initial)
+	}
+	if _, err = db.DB.Exec("UPDATE lab_time SET elapsed_ms=elapsed_ms+5000,last_tick_ms=last_tick_ms-20000"); err != nil {
+		t.Fatal(err)
+	}
+	if submit("Ответ") != first || read(first) != initial {
+		t.Fatal("duplicate changed time")
+	}
+	prog, err := db.StudentProgress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range prog[a.ID] {
+		if p.ID == eid {
+			found = p.ElapsedMS == initial+5000 && p.SubmittedMS != nil && *p.SubmittedMS == initial
+		}
+	}
+	if !found {
+		t.Fatal("progress needs both current and submitted time")
+	}
+	next := submit("Новый ответ")
+	if next == first || read(next) != initial+5000 || read(first) != initial {
+		t.Fatal("incorrect resubmission time or expired interval credited")
+	}
+	journal := workflowJSON[struct {
+		Events []struct {
+			Type  string `json:"event_type"`
+			Title string `json:"exercise_title"`
+			SID   int64  `json:"submission_id"`
+		}
+	}](t, request(h, "GET", fmt.Sprintf("/api/teacher/login-events?student_id=%d", a.ID), "", teacher), 200)
+	if len(journal.Events) != 4 || journal.Events[0].SID != next || journal.Events[1].SID != first || journal.Events[2].Type != "exercise_open" || journal.Events[2].Title != e.Title {
+		t.Fatalf("exercise events: %+v", journal)
 	}
 }

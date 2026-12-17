@@ -41,7 +41,7 @@ func TestConcurrentLoginsKeepOneIdentityAndManySessions(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			w := httptest.NewRecorder()
-			_, er := a.StudentLogin(w, "learner", "learner", "192.0.2.1")
+			_, er := a.StudentLogin(w, "learner", "learner", "192.0.2.1", "")
 			if er != nil {
 				t.Error(er)
 				return
@@ -84,7 +84,7 @@ func TestExpiredSemesterAndSessionDenied(t *testing.T) {
 	a.InitSemester("")
 	seedStudent(t, s)
 	w := httptest.NewRecorder()
-	_, err = a.StudentLogin(w, "learner", "learner", "192.0.2.1")
+	_, err = a.StudentLogin(w, "learner", "learner", "192.0.2.1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestExpiredSemesterAndSessionDenied(t *testing.T) {
 		t.Fatal("expired session accepted")
 	}
 	s.DB.Exec(`UPDATE settings SET value='2000-01-01' WHERE key='semester_end'`)
-	if _, err = a.StudentLogin(httptest.NewRecorder(), "learner", "learner", "192.0.2.1"); err != ErrDenied {
+	if _, err = a.StudentLogin(httptest.NewRecorder(), "learner", "learner", "192.0.2.1", ""); err != ErrDenied {
 		t.Fatal("expired semester accepted", err)
 	}
 	var count int
@@ -122,7 +122,7 @@ func TestStaffConfigurationBcryptOnlyAndLastAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	u, err := a.StaffLogin(w, "admin", "test-staff-password-123", "192.0.2.1")
+	u, err := a.StaffLogin(w, "admin", "test-staff-password-123", "192.0.2.1", "")
 	if err != nil || u.Role != "admin" {
 		t.Fatal(err)
 	}

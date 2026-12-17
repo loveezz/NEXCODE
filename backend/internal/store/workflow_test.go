@@ -26,7 +26,7 @@ func TestLabClockCountsOneTabAndSavesProgress(t *testing.T) {
 	}
 	check := func(session, tab string, elapsed time.Duration, visible bool, want int64, active bool) {
 		t.Helper()
-		got, err := s.TickLab(context.Background(), 1, 10, 0, session, tab, visible, now.Add(elapsed))
+		got, err := s.TickLab(context.Background(), 1, 10, 0, session, tab, "", visible, now.Add(elapsed))
 		if err != nil || got.ElapsedMS != want || got.Active != active {
 			t.Fatalf("%s at %s: got %+v (%v), expected %d, active=%t", tab, elapsed, got, err, want, active)
 		}
@@ -51,7 +51,7 @@ func TestLabClockCountsOneTabAndSavesProgress(t *testing.T) {
 	if _, err := s.DB.Exec(`DELETE FROM sessions WHERE id='b'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.TickLab(context.Background(), 1, 10, 0, "b", "third", true, now); !errors.Is(err, ErrInactiveSession) {
+	if _, err = s.TickLab(context.Background(), 1, 10, 0, "b", "third", "", true, now); !errors.Is(err, ErrInactiveSession) {
 		t.Fatal("revoked session still active", err)
 	}
 	check("a", "first", 42*time.Second, true, 9000, true)
@@ -74,7 +74,7 @@ func TestExerciseClocksKeepSeparateTimesAndOneActiveLabLease(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	check := func(exercise int64, tab string, offset time.Duration, visible bool, want int64, active bool) {
 		t.Helper()
-		got, err := s.TickLab(context.Background(), 1, 10, exercise, "a", tab, visible, now.Add(offset))
+		got, err := s.TickLab(context.Background(), 1, 10, exercise, "a", tab, "", visible, now.Add(offset))
 		if err != nil || got.ElapsedMS != want || got.Active != active {
 			t.Fatalf("exercise %d at %s: got %+v (%v), expected %d, active=%t", exercise, offset, got, err, want, active)
 		}

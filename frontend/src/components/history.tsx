@@ -11,7 +11,7 @@ import {
   History as HistoryIcon,
   X,
 } from "lucide-react";
-import { api, date, send } from "@/lib/api";
+import { api, date, elapsed, send } from "@/lib/api";
 import type {
   CodeSimilarity,
   EditorActivity,
@@ -262,6 +262,12 @@ export default function HistoryView() {
                     />
                     <Status status={detail.data.status} />
                     <span>{date(detail.data.created_at, true)}</span>
+                    {detail.data.report.exercise_elapsed_ms != null && (
+                      <span>
+                        Время на момент отправки ·{" "}
+                        {elapsed(detail.data.report.exercise_elapsed_ms)}
+                      </span>
+                    )}
                     <Button asChild size="sm" variant="secondary">
                       <Link href={exerciseHref(detail.data.exercise_id)}>
                         <Code2 size={14} />

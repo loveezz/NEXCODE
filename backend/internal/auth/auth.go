@@ -83,7 +83,7 @@ func (s *Service) SemesterEnd() (string, error) {
 func (s *Service) cookie(w http.ResponseWriter, id string, expiry time.Time) {
 	http.SetCookie(w, &http.Cookie{Name: "nexcode_session", Value: id, Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode, Expires: expiry.UTC(), MaxAge: int(time.Until(expiry).Seconds())})
 }
-func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip string) (string, time.Time, error) {
+func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip, previous string) (string, time.Time, error) {
 	expiry := time.Now().Add(24 * time.Hour)
 	if kind == "student" {
 		var date string
@@ -107,6 +107,9 @@ func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip string) (string, time.
 	if _, err = tx.Exec(`DELETE FROM sessions WHERE expires<?`, time.Now().Unix()); err != nil {
 		return "", expiry, err
 	}
+	if err = endSession(tx, previous, ip, uid); err != nil {
+		return "", expiry, err
+	}
 	if _, err = tx.Exec(`INSERT INTO sessions(id,user_id,kind,expires,created_at,last_seen_ms) VALUES(?,?,?,?,?,?)`, id.String(), uid, kind, expiry.Unix(), now, time.Now().UnixMilli()); err != nil {
 		return "", expiry, err
 	}
@@ -121,7 +124,7 @@ func (s *Service) issueTx(tx *sql.Tx, uid int64, kind, ip string) (string, time.
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("nexcode-timing-placeholder"), 12)
 
-func (s *Service) StaffLogin(w http.ResponseWriter, login, password, ip string) (store.User, error) {
+func (s *Service) StaffLogin(w http.ResponseWriter, login, password, ip, previous string) (store.User, error) {
 	var uid int64
 	var hash string
 	var blocked bool
@@ -141,7 +144,7 @@ func (s *Service) StaffLogin(w http.ResponseWriter, login, password, ip string) 
 		return store.User{}, err
 	}
 	defer tx.Rollback()
-	sid, expiry, err := s.issueTx(tx, uid, "staff", ip)
+	sid, expiry, err := s.issueTx(tx, uid, "staff", ip, previous)
 	if err != nil {
 		return store.User{}, err
 	}
@@ -186,11 +189,41 @@ func (s *Service) Refresh(w http.ResponseWriter, id string) {
 		s.cookie(w, id, time.Unix(expiry, 0))
 	}
 }
-func (s *Service) Logout(w http.ResponseWriter, r *http.Request) error {
+func SessionCookie(r *http.Request) string {
 	if c, err := r.Cookie("nexcode_session"); err == nil {
-		if _, err = s.Store.DB.Exec(`DELETE FROM sessions WHERE id=?`, c.Value); err != nil {
-			return err
-		}
+		return c.Value
+	}
+	return ""
+}
+
+// End only the session being replaced in this browser. Other devices stay signed in.
+func endSession(tx *sql.Tx, id, ip string, nextUserID int64) error {
+	if id == "" {
+		return nil
+	}
+	reason := "logout"
+	if nextUserID != 0 {
+		reason = "switch"
+	}
+	if _, err := tx.Exec(`INSERT INTO login_events(user_id,full_name,group_name,ip,success,reason,kind,created_at)
+		SELECT u.id,u.full_name,u.group_name,?,1,?,'student',? FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id=? AND s.kind='student' AND s.expires>? AND u.id<>?`, ip, reason, store.Now(), id, time.Now().Unix(), nextUserID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM sessions WHERE id=?`, id)
+	return err
+}
+func (s *Service) Logout(w http.ResponseWriter, r *http.Request, ip string) error {
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = endSession(tx, SessionCookie(r), ip, 0); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "nexcode_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode})
 	return nil

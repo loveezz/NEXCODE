@@ -31,7 +31,15 @@ export type LoginEvent = {
   ip: string;
   success: boolean;
   created_at: string;
-  event_type: "login" | "visit";
+  event_type:
+    | "login"
+    | "visit"
+    | "exercise_open"
+    | "submit"
+    | "logout"
+    | "switch";
+  exercise_title?: string;
+  submission_id?: number;
 };
 export type Lab = {
   id: number;
@@ -96,6 +104,7 @@ export type Result = {
   expected_files?: Record<string, string>;
 };
 export type Report = {
+  exercise_elapsed_ms?: number | null;
   review?: "pending" | "accepted" | "revision" | "superseded";
   feedback?: string;
   grade?: number;
@@ -171,6 +180,7 @@ export type Student = {
     title: string;
     status: string;
     elapsed_ms: number;
+    submitted_elapsed_ms: number | null;
   }[];
 };
 

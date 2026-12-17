@@ -52,6 +52,44 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const [search, setSearch] = useState("");
   const [visitID, setVisitID] = useState("");
   const trackVisit = user?.role === "student" && !isPreview;
+  const studentId = trackVisit ? user.id : null;
+  useEffect(() => {
+    if (!studentId) return;
+    const tab = randomBrowserUUID();
+    let seq = 0;
+    let visible = false;
+    function signal(active: boolean) {
+      visible = active;
+      void api("/auth/presence", {
+        method: "POST",
+        body: JSON.stringify({ user_id: studentId, tab, seq: ++seq, visible }),
+        keepalive: !active,
+      }).catch(() => {
+        // The next heartbeat retries. The server expires abandoned tabs.
+      });
+    }
+    const hide = () => {
+      if (visible) signal(false);
+    };
+    const sync = () => {
+      const active = document.visibilityState === "visible";
+      if (visible !== active) signal(active);
+    };
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", sync);
+    sync();
+    const timer = setInterval(() => {
+      if (visible) signal(true);
+    }, 5000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", sync);
+      hide();
+    };
+  }, [studentId]);
   useEffect(() => {
     if (!trackVisit || visitID) return;
     const begin = () => {

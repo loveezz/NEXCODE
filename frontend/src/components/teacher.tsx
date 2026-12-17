@@ -19,7 +19,7 @@ export default function TeacherView() {
     queryKey: ["students"],
     queryFn: () => api<Student[]>("/teacher/students"),
     enabled: allowed,
-    refetchInterval: 15000,
+    refetchInterval: 5000,
   });
   if (user && !allowed)
     return (
@@ -136,7 +136,7 @@ export default function TeacherView() {
                   <ArrowUpRight size={14} />
                 </Link>
                 <Link href={`/identity?student=${s.user.id}`}>
-                  Журнал входов
+                  Журнал действий
                   <ArrowUpRight size={14} />
                 </Link>
               </div>
@@ -161,7 +161,18 @@ export default function TeacherView() {
                     <div key={p.exercise_id}>
                       <span>
                         {p.title}
-                        <small className="mono">{elapsed(p.elapsed_ms)}</small>
+                        <small>
+                          Текущее время ·{" "}
+                          <span className="mono">{elapsed(p.elapsed_ms)}</span>
+                        </small>
+                        {p.submitted_elapsed_ms != null && (
+                          <small>
+                            При сдаче ·{" "}
+                            <span className="mono">
+                              {elapsed(p.submitted_elapsed_ms)}
+                            </span>
+                          </small>
+                        )}
                       </span>
                       <Status status={p.status} />
                     </div>
